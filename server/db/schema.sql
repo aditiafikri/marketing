@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS `catalog_categories` (
   `toilet_label` VARCHAR(50) NOT NULL DEFAULT 'Non Toilet',
   `description` TEXT NULL,
   `photo_url` VARCHAR(255) NULL,
+  `gallery_photos` TEXT NULL,
   `is_active` TINYINT(1) NOT NULL DEFAULT 1,
   `sort_order` INT NOT NULL DEFAULT 0,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

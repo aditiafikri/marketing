@@ -6,6 +6,21 @@ import { logActivity } from '../utils/helpers.js';
 
 const router = express.Router();
 
+const uploadCatalogFields = uploadCatalog.fields([
+  { name: 'photo', maxCount: 1 },
+  { name: 'gallery_files', maxCount: 8 },
+]);
+
+function parseGallery(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 router.get('/', authenticate, async (_req, res) => {
   try {
     const [rows] = await pool.query(
@@ -14,26 +29,36 @@ router.get('/', authenticate, async (_req, res) => {
        FROM catalog_categories cc
        ORDER BY cc.sort_order ASC, cc.id ASC`
     );
-    res.json(rows);
+    res.json(rows.map((r) => ({ ...r, gallery_photos: parseGallery(r.gallery_photos) })));
   } catch (err) {
     res.status(500).json({ message: 'Gagal memuat data katalog.' });
   }
 });
 
-router.post('/', authenticate, requirePermission('catalog'), uploadCatalog.single('photo'), async (req, res) => {
+router.post('/', authenticate, requirePermission('catalog'), uploadCatalogFields, async (req, res) => {
   try {
-    const { name, seat_capacity, has_toilet, description, is_active = '1', sort_order = '0' } = req.body;
+    const { name, seat_capacity, has_toilet, description, is_active = '1', sort_order = '0', existing_gallery } = req.body;
     if (!name?.trim() || !seat_capacity) {
       return res.status(400).json({ message: 'Nama kategori dan kapasitas kursi wajib diisi.' });
     }
     const toiletFlag = has_toilet === '1' || has_toilet === true || has_toilet === 'true' ? 1 : 0;
     const toiletLabel = toiletFlag ? 'Toilet' : 'Non Toilet';
-    const photoUrl = req.file ? `/uploads/catalog/${req.file.filename}` : '/images/big-bus.jpg';
+    const mainFile = req.files?.photo?.[0] || null;
+    const galleryFiles = req.files?.gallery_files || [];
+    const photoUrl = mainFile ? `/uploads/catalog/${mainFile.filename}` : '/images/big-bus.jpg';
+
+    const gallery = [
+      ...parseGallery(existing_gallery),
+      ...galleryFiles.map((f) => ({
+        url: `/uploads/catalog/${f.filename}`,
+        label: f.originalname.replace(/\.[^.]+$/, ''),
+      })),
+    ];
 
     const [result] = await pool.query(
       `INSERT INTO catalog_categories
-       (name, seat_capacity, has_toilet, toilet_label, description, photo_url, is_active, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       (name, seat_capacity, has_toilet, toilet_label, description, photo_url, gallery_photos, is_active, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         name.trim(),
         Number(seat_capacity),
@@ -41,6 +66,7 @@ router.post('/', authenticate, requirePermission('catalog'), uploadCatalog.singl
         toiletLabel,
         description?.trim() || null,
         photoUrl,
+        gallery.length ? JSON.stringify(gallery) : null,
         is_active === '0' || is_active === false ? 0 : 1,
         Number(sort_order || 0),
       ]
@@ -62,22 +88,33 @@ router.post('/', authenticate, requirePermission('catalog'), uploadCatalog.singl
   }
 });
 
-router.put('/:id', authenticate, requirePermission('catalog'), uploadCatalog.single('photo'), async (req, res) => {
+router.put('/:id', authenticate, requirePermission('catalog'), uploadCatalogFields, async (req, res) => {
   try {
     const id = Number(req.params.id);
-    const { name, seat_capacity, has_toilet, description, is_active, sort_order } = req.body;
+    const { name, seat_capacity, has_toilet, description, is_active, sort_order, existing_gallery } = req.body;
     const [[existing]] = await pool.query('SELECT * FROM catalog_categories WHERE id = ?', [id]);
     if (!existing) return res.status(404).json({ message: 'Kategori tidak ditemukan.' });
 
     const toiletFlag = has_toilet === '1' || has_toilet === true || has_toilet === 'true' ? 1 : 0;
     const toiletLabel = toiletFlag ? 'Toilet' : 'Non Toilet';
-    const photoUrl = req.file ? `/uploads/catalog/${req.file.filename}` : existing.photo_url;
+    const mainFile = req.files?.photo?.[0] || null;
+    const galleryFiles = req.files?.gallery_files || [];
+    const photoUrl = mainFile ? `/uploads/catalog/${mainFile.filename}` : existing.photo_url;
     const activeFlag = is_active === undefined ? existing.is_active : (is_active === '0' || is_active === false ? 0 : 1);
+
+    const baseGallery = existing_gallery !== undefined ? parseGallery(existing_gallery) : parseGallery(existing.gallery_photos);
+    const nextGallery = [
+      ...baseGallery,
+      ...galleryFiles.map((f) => ({
+        url: `/uploads/catalog/${f.filename}`,
+        label: f.originalname.replace(/\.[^.]+$/, ''),
+      })),
+    ];
 
     await pool.query(
       `UPDATE catalog_categories
        SET name = ?, seat_capacity = ?, has_toilet = ?, toilet_label = ?, description = ?,
-           photo_url = ?, is_active = ?, sort_order = ?
+           photo_url = ?, gallery_photos = ?, is_active = ?, sort_order = ?
        WHERE id = ?`,
       [
         name?.trim() || existing.name,
@@ -86,6 +123,7 @@ router.put('/:id', authenticate, requirePermission('catalog'), uploadCatalog.sin
         toiletLabel,
         description !== undefined ? description.trim() : existing.description,
         photoUrl,
+        nextGallery.length ? JSON.stringify(nextGallery) : null,
         activeFlag,
         sort_order !== undefined ? Number(sort_order) : existing.sort_order,
         id,

@@ -1,10 +1,3 @@
--- =====================================================================
--- PO TAM — PT Tunas Antarnusa Muda
--- Cloudflare D1 (SQLite) Complete Schema + Initial Seed Data
--- Jalankan di Cloudflare D1:
---   npx wrangler d1 execute po-tam-marketing-db --remote --file=./cloudflare/schema.d1.sql
--- =====================================================================
-
 CREATE TABLE IF NOT EXISTS roles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
@@ -36,6 +29,7 @@ CREATE TABLE IF NOT EXISTS catalog_categories (
   toilet_label TEXT NOT NULL DEFAULT 'Non Toilet',
   description TEXT,
   photo_url TEXT,
+  gallery_photos TEXT,
   is_active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),

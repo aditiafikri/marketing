@@ -9,13 +9,25 @@ const router = express.Router();
 router.get('/catalog', async (_req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT cc.id, cc.name, cc.seat_capacity, cc.has_toilet, cc.toilet_label, cc.description, cc.photo_url,
+      `SELECT cc.id, cc.name, cc.seat_capacity, cc.has_toilet, cc.toilet_label, cc.description, cc.photo_url, cc.gallery_photos,
               (SELECT COUNT(*) FROM fleet_units fu WHERE fu.category_id = cc.id) AS unit_count
        FROM catalog_categories cc
        WHERE cc.is_active = 1
        ORDER BY cc.sort_order ASC, cc.id ASC`
     );
-    res.json(rows);
+    const parsed = rows.map((r) => {
+      let gallery = [];
+      if (r.gallery_photos) {
+        try {
+          const arr = typeof r.gallery_photos === 'string' ? JSON.parse(r.gallery_photos) : r.gallery_photos;
+          if (Array.isArray(arr)) gallery = arr;
+        } catch {
+          gallery = [];
+        }
+      }
+      return { ...r, gallery_photos: gallery };
+    });
+    res.json(parsed);
   } catch (err) {
     res.status(500).json({ message: 'Gagal memuat katalog armada.' });
   }

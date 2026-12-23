@@ -12,6 +12,7 @@ import {
   Clock,
   Copy,
   FileImage,
+  Images,
   LogIn,
   Luggage,
   Mail,
@@ -27,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import TamLogo from '../components/TamLogo';
+import BusSeatMap from '../components/BusSeatMap';
 import { api } from '../lib/api';
 import { buildWhatsAppUrl, calculateTotalDays, formatDateID, formatRupiah } from '../lib/format';
 
@@ -59,8 +61,9 @@ export default function LandingPage() {
   const [slideIndex, setSlideIndex] = useState(0);
   const [carouselPaused, setCarouselPaused] = useState(false);
 
-  // Category fleet modal state (shows all fleet units in selected catalog)
+  // Catalog detail modal state (photos, interior gallery & seat configuration)
   const [catalogModal, setCatalogModal] = useState(null);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
 
   const [form, setForm] = useState(INITIAL_FORM);
   const [proofFile, setProofFile] = useState(null);
@@ -173,14 +176,37 @@ export default function LandingPage() {
     setSlideIndex((prev) => (prev + 1) % catalog.length);
   }
 
-  async function openCatalogUnits(item) {
-    setCatalogModal({ category: item, units: [], loading: true });
-    try {
-      const res = await api.get(`/api/public/catalog/${item.id}/units`, { skipAuth: true });
-      setCatalogModal({ category: res.category, units: res.units || [], loading: false });
-    } catch {
-      setCatalogModal({ category: item, units: [], loading: false });
+  function buildCatalogPhotos(item) {
+    const isMedium = Number(item.seat_capacity || 48) < 40 || /medium/i.test(item.name || '');
+    const mainUrl = item.photo_url || (isMedium ? '/images/medium-bus.jpg' : '/images/big-bus.jpg');
+    const photos = [{ url: mainUrl, label: 'Eksterior Bus' }];
+
+    const customGallery = Array.isArray(item.gallery_photos) ? item.gallery_photos : [];
+    for (const g of customGallery) {
+      const url = typeof g === 'string' ? g : g?.url;
+      if (url && !photos.some((p) => p.url === url)) {
+        photos.push({
+          url,
+          label: (typeof g === 'object' && g?.label) || 'Foto Bus / Interior',
+        });
+      }
     }
+
+    // Add default interior cabin photo if admin hasn't uploaded extra gallery photos yet
+    if (photos.length === 1) {
+      photos.push({
+        url: isMedium ? '/images/interior-medium-bus.jpg' : '/images/interior-big-bus.jpg',
+        label: 'Interior Kabin & Kursi',
+      });
+    }
+
+    return photos;
+  }
+
+  function openCatalogDetail(item) {
+    const photos = buildCatalogPhotos(item);
+    setActivePhotoIdx(0);
+    setCatalogModal({ category: item, photos });
   }
 
   function handleChange(e) {
@@ -441,7 +467,7 @@ export default function LandingPage() {
               Katalog Armada PO TAM
             </h2>
             <p className="mt-2 text-sm text-slate-500 sm:text-base">
-              Klik kartu katalog untuk melihat seluruh armada pada kategori tersebut, atau pilih langsung untuk mengajukan booking.
+              Klik kartu katalog untuk melihat foto bus, interior kabin, dan konfigurasi denah kursi, atau pilih langsung untuk mengajukan booking.
             </p>
           </div>
 
@@ -483,7 +509,7 @@ export default function LandingPage() {
               {visibleCatalogCards.map((item) => (
                 <div
                   key={item.id}
-                  onClick={() => openCatalogUnits(item)}
+                  onClick={() => openCatalogDetail(item)}
                   className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-blue-400 hover:shadow-xl hover:shadow-blue-900/10"
                 >
                   <div className="relative h-56 overflow-hidden bg-slate-900">
@@ -507,11 +533,6 @@ export default function LandingPage() {
                         {item.toilet_label}
                       </span>
                     </div>
-                    {Number(item.unit_count) > 0 && (
-                      <div className="absolute right-3 bottom-3 rounded-lg bg-slate-950/75 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
-                        {item.unit_count} Armada
-                      </div>
-                    )}
                   </div>
 
                   <div className="flex flex-1 flex-col p-6">
@@ -536,12 +557,12 @@ export default function LandingPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          openCatalogUnits(item);
+                          openCatalogDetail(item);
                         }}
                         className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
                       >
-                        <Bus className="h-3.5 w-3.5 text-blue-600" />
-                        Lihat Armada
+                        <Images className="h-3.5 w-3.5 text-blue-600" />
+                        Foto & Denah
                       </button>
                       <button
                         type="button"
@@ -1098,7 +1119,7 @@ export default function LandingPage() {
           >
             <div className="sticky top-0 z-10 flex items-center justify-between bg-[#0B1120] px-6 py-4 text-white">
               <div>
-                <div className="text-xs font-semibold text-sky-400">Daftar Armada PO TAM</div>
+                <div className="text-xs font-semibold text-sky-400">Galeri Foto, Interior & Konfigurasi Seat</div>
                 <div className="text-lg font-bold">{catalogModal.category.name}</div>
               </div>
               <button
@@ -1110,49 +1131,123 @@ export default function LandingPage() {
               </button>
             </div>
 
-            <div className="p-6">
-              <p className="text-sm text-slate-600">{catalogModal.category.description}</p>
+            <div className="p-5 sm:p-6">
+              <div className="grid gap-6 lg:grid-cols-[1.35fr_290px] items-start">
+                {/* Left: Bus & Interior Photo Gallery + Specs */}
+                <div className="space-y-4">
+                  {/* Main Photo Viewer */}
+                  {(() => {
+                    const photos = catalogModal.photos || [];
+                    const current = photos[activePhotoIdx] || photos[0];
+                    return (
+                      <>
+                        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 aspect-[16/10]">
+                          {current && (
+                            <img
+                              src={current.url}
+                              alt={`${catalogModal.category.name} - ${current.label}`}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent px-4 py-3 flex items-center justify-between">
+                            <span className="rounded-lg bg-white/95 px-2.5 py-1 text-xs font-bold text-slate-900 shadow-xs">
+                              {current?.label || 'Foto Bus'}
+                            </span>
+                            {photos.length > 1 && (
+                              <span className="rounded-lg bg-slate-900/75 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-sm tabular-nums">
+                                {activePhotoIdx + 1} / {photos.length}
+                              </span>
+                            )}
+                          </div>
 
-              {catalogModal.loading ? (
-                <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {[1, 2, 3].map((i) => (
-                    <div key={i} className="h-56 animate-pulse rounded-2xl bg-slate-200" />
-                  ))}
-                </div>
-              ) : catalogModal.units.length === 0 ? (
-                <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-500">
-                  Belum ada daftar armada yang ditampilkan pada kategori ini.
-                </div>
-              ) : (
-                <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                  {catalogModal.units.map((u) => (
-                    <div
-                      key={u.id}
-                      className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-blue-300 hover:shadow-md"
-                    >
-                      <div className="relative h-40 bg-slate-900">
-                        <img
-                          src={u.photo_url || catalogModal.category.photo_url || '/images/big-bus.jpg'}
-                          alt={u.unit_name}
-                          className="h-full w-full object-cover"
-                        />
-                        <span className="absolute top-2.5 left-2.5 rounded-lg bg-blue-700/95 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                          {u.seat_capacity} Seat
-                        </span>
-                      </div>
-                      <div className="p-4">
-                        <div className="text-sm font-bold text-slate-900">{u.unit_name}</div>
-                        <div className="mt-1 text-xs text-slate-500">
-                          {catalogModal.category.toilet_label} • Kapasitas {u.seat_capacity} Penumpang
+                          {photos.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setActivePhotoIdx((prev) => (prev - 1 + photos.length) % photos.length)}
+                                className="absolute top-1/2 left-3 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-950/65 text-white backdrop-blur-sm transition hover:bg-blue-600"
+                                aria-label="Foto sebelumnya"
+                              >
+                                <ChevronLeft className="h-5 w-5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActivePhotoIdx((prev) => (prev + 1) % photos.length)}
+                                className="absolute top-1/2 right-3 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-950/65 text-white backdrop-blur-sm transition hover:bg-blue-600"
+                                aria-label="Foto berikutnya"
+                              >
+                                <ChevronRight className="h-5 w-5" />
+                              </button>
+                            </>
+                          )}
                         </div>
-                        {u.notes && (
-                          <p className="mt-2 text-xs text-slate-600 line-clamp-2">{u.notes}</p>
+
+                        {/* Thumbnail Switcher */}
+                        {photos.length > 1 && (
+                          <div className="flex gap-2.5 overflow-x-auto pb-1">
+                            {photos.map((p, idx) => (
+                              <button
+                                key={`${p.url}-${idx}`}
+                                type="button"
+                                onClick={() => setActivePhotoIdx(idx)}
+                                className={`group relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border-2 transition ${
+                                  activePhotoIdx === idx
+                                    ? 'border-blue-600 ring-2 ring-blue-500/30'
+                                    : 'border-slate-200 opacity-75 hover:opacity-100'
+                                }`}
+                              >
+                                <img src={p.url} alt={p.label} className="h-full w-full object-cover" />
+                                <div className="absolute inset-x-0 bottom-0 bg-slate-950/65 px-1.5 py-0.5 text-[9px] font-semibold text-white truncate">
+                                  {p.label}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
                         )}
-                      </div>
+                      </>
+                    );
+                  })()}
+
+                  {/* Specs & Description */}
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-800">
+                        <Users className="h-3.5 w-3.5" /> {catalogModal.category.seat_capacity} Penumpang
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700">
+                        <Armchair className="h-3.5 w-3.5 text-blue-600" /> Formasi Seat 2–2
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                          catalogModal.category.has_toilet
+                            ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                            : 'bg-white border border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" /> {catalogModal.category.toilet_label}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700">
+                        <AirVent className="h-3.5 w-3.5 text-blue-600" /> Full AC & Karaoke
+                      </span>
                     </div>
-                  ))}
+                    {catalogModal.category.description && (
+                      <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
+                        {catalogModal.category.description}
+                      </p>
+                    )}
+                  </div>
                 </div>
-              )}
+
+                {/* Right: Catalog Seat Configuration Map */}
+                <div className="h-full">
+                  <BusSeatMap
+                    mode="catalog"
+                    unitName={catalogModal.category.name}
+                    seatCapacity={catalogModal.category.seat_capacity}
+                    hasToilet={Boolean(catalogModal.category.has_toilet)}
+                  />
+                </div>
+              </div>
 
               <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
                 <p className="text-xs text-slate-500">

@@ -20,6 +20,8 @@ export default function CatalogPage({ embedded = false }) {
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [photo, setPhoto] = useState(null);
+  const [existingGallery, setExistingGallery] = useState([]);
+  const [galleryFiles, setGalleryFiles] = useState([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
@@ -43,6 +45,8 @@ export default function CatalogPage({ embedded = false }) {
     setEditingId(null);
     setForm(EMPTY_FORM);
     setPhoto(null);
+    setExistingGallery([]);
+    setGalleryFiles([]);
     setModalOpen(true);
   }
 
@@ -57,6 +61,8 @@ export default function CatalogPage({ embedded = false }) {
       sort_order: String(item.sort_order || 0),
     });
     setPhoto(null);
+    setExistingGallery(Array.isArray(item.gallery_photos) ? item.gallery_photos : []);
+    setGalleryFiles([]);
     setModalOpen(true);
   }
 
@@ -71,7 +77,11 @@ export default function CatalogPage({ embedded = false }) {
       fd.append('description', form.description);
       fd.append('is_active', form.is_active ? '1' : '0');
       fd.append('sort_order', form.sort_order || '0');
+      fd.append('existing_gallery', JSON.stringify(existingGallery));
       if (photo) fd.append('photo', photo);
+      for (const gf of galleryFiles) {
+        fd.append('gallery_files', gf);
+      }
 
       if (editingId) {
         await api.put(`/api/catalog/${editingId}`, fd, { isFormData: true });
@@ -241,7 +251,7 @@ export default function CatalogPage({ embedded = false }) {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="space-y-4 p-6 text-xs">
+            <div className="max-h-[78vh] overflow-y-auto space-y-4 p-6 text-xs">
               <div>
                 <label className="font-semibold text-slate-700">Nama Kategori *</label>
                 <input
@@ -287,10 +297,10 @@ export default function CatalogPage({ embedded = false }) {
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700">Foto Katalog (JPG/PNG)</label>
+                <label className="font-semibold text-slate-700">Foto Utama Katalog (JPG/PNG)</label>
                 <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-blue-400 bg-white px-4 py-3 text-slate-900 hover:bg-blue-50/80">
                   <Upload className="h-4 w-4 text-blue-600" />
-                  <span>{photo ? photo.name : 'Pilih foto kategori (opsional)'}</span>
+                  <span>{photo ? photo.name : 'Pilih foto eksterior utama (opsional)'}</span>
                   <input
                     type="file"
                     accept=".jpg,.jpeg,.png,image/jpeg,image/png"
@@ -298,6 +308,52 @@ export default function CatalogPage({ embedded = false }) {
                     className="hidden"
                   />
                 </label>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Galeri Foto Bus & Interior (Opsional, bisa pilih banyak foto)
+                </label>
+                <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-sky-400 bg-white px-4 py-3 text-slate-900 hover:bg-sky-50/80">
+                  <Upload className="h-4 w-4 text-sky-600" />
+                  <span>
+                    {galleryFiles.length > 0
+                      ? `${galleryFiles.length} foto baru dipilih`
+                      : 'Tambah foto interior / kabin / sudut bus lainnya (JPG/PNG)'}
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                    onChange={(e) => setGalleryFiles(Array.from(e.target.files || []))}
+                    className="hidden"
+                  />
+                </label>
+                {existingGallery.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    {existingGallery.map((g, idx) => {
+                      const url = typeof g === 'string' ? g : g.url;
+                      const label = typeof g === 'object' ? g.label : `Foto ${idx + 1}`;
+                      return (
+                        <div
+                          key={`${url}-${idx}`}
+                          className="relative h-14 w-20 overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
+                        >
+                          <img src={url} alt={label} className="h-full w-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExistingGallery((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-700"
+                            title="Hapus foto dari galeri"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button

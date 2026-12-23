@@ -1,16 +1,22 @@
 import React, { memo, useMemo, useState } from 'react';
 import { Bus, CircleDot } from 'lucide-react';
 
-const SeatBox = memo(function SeatBox({ number, filled }) {
+const SeatBox = memo(function SeatBox({ number, filled, catalogMode }) {
   return (
     <div
       className={`flex h-9 w-9 flex-col items-center justify-center rounded-lg border text-[10px] font-bold select-none pointer-events-none ${
-        filled
+        catalogMode
+          ? 'border-blue-300 bg-blue-50/90 text-blue-800'
+          : filled
           ? 'border-blue-600 bg-blue-600 text-white'
           : 'border-slate-200 bg-white text-slate-400'
       }`}
     >
-      <span className={`mb-0.5 h-0.5 w-4 rounded-full ${filled ? 'bg-sky-200' : 'bg-slate-200'}`} />
+      <span
+        className={`mb-0.5 h-0.5 w-4 rounded-full ${
+          catalogMode ? 'bg-blue-400' : filled ? 'bg-sky-200' : 'bg-slate-200'
+        }`}
+      />
       <span className="leading-none tabular-nums">{String(number).padStart(2, '0')}</span>
     </div>
   );
@@ -22,7 +28,9 @@ function BusSeatMap({
   hasToilet = false,
   occupiedCount = 0,
   units = [],
+  mode = 'manifest',
 }) {
+  const isCatalog = mode === 'catalog';
   const [activeUnitIdx, setActiveUnitIdx] = useState(0);
 
   const unitList = units.length > 0 ? units : [{ unit_name: unitName, seat_capacity: seatCapacity }];
@@ -93,7 +101,9 @@ function BusSeatMap({
       <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
         <div className="flex items-center gap-2">
           <Bus className="h-4 w-4 text-blue-600" />
-          <span className="text-xs font-extrabold text-slate-900">Denah Kursi Armada</span>
+          <span className="text-xs font-extrabold text-slate-900">
+            {isCatalog ? 'Konfigurasi Seat Katalog' : 'Denah Kursi Armada'}
+          </span>
         </div>
         <span className="text-[10px] font-semibold text-slate-400">{capacity} Seat</span>
       </div>
@@ -164,7 +174,7 @@ function BusSeatMap({
                 ) : (
                   <div className="flex gap-1.5">
                     {row.left.map((num) => (
-                      <SeatBox key={num} number={num} filled={num <= occupiedOnThisUnit} />
+                      <SeatBox key={num} number={num} filled={num <= occupiedOnThisUnit} catalogMode={isCatalog} />
                     ))}
                   </div>
                 )}
@@ -173,7 +183,7 @@ function BusSeatMap({
 
                 <div className="flex gap-1.5">
                   {row.right.map((num) => (
-                    <SeatBox key={num} number={num} filled={num <= occupiedOnThisUnit} />
+                    <SeatBox key={num} number={num} filled={num <= occupiedOnThisUnit} catalogMode={isCatalog} />
                   ))}
                 </div>
               </div>
@@ -182,7 +192,7 @@ function BusSeatMap({
             {layout.backSeats.length > 0 && (
               <div className="mt-2 flex justify-between gap-1 border-t border-dashed border-slate-200 pt-2">
                 {layout.backSeats.map((num) => (
-                  <SeatBox key={num} number={num} filled={num <= occupiedOnThisUnit} />
+                  <SeatBox key={num} number={num} filled={num <= occupiedOnThisUnit} catalogMode={isCatalog} />
                 ))}
               </div>
             )}
@@ -192,16 +202,36 @@ function BusSeatMap({
 
       {/* Legend Footer */}
       <div className="flex flex-wrap items-center justify-center gap-3 border-t border-slate-100 bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-600">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded bg-blue-600" /> Terisi ({occupiedOnThisUnit})
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded border border-slate-300 bg-white" /> Kosong ({Math.max(0, capacity - occupiedOnThisUnit)})
-        </span>
-        {hasToilet && (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded border border-sky-400 bg-sky-100" /> Toilet
-          </span>
+        {isCatalog ? (
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded border border-blue-400 bg-blue-100" /> Formasi 2–2 ({capacity} Seat)
+            </span>
+            {layout.backSeats.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-slate-500">
+                • {layout.backSeats.length} Seat Belakang
+              </span>
+            )}
+            {hasToilet && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded border border-sky-400 bg-sky-100" /> Toilet Kabin
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded bg-blue-600" /> Terisi ({occupiedOnThisUnit})
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded border border-slate-300 bg-white" /> Kosong ({Math.max(0, capacity - occupiedOnThisUnit)})
+            </span>
+            {hasToilet && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded border border-sky-400 bg-sky-100" /> Toilet
+              </span>
+            )}
+          </>
         )}
       </div>
     </div>

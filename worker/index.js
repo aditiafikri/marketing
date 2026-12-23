@@ -33,6 +33,27 @@ function isUniqueError(err) {
   return msg.includes('UNIQUE constraint failed') || msg.includes('SQLITE_CONSTRAINT_UNIQUE');
 }
 
+function parseGallery(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+let galleryColChecked = false;
+async function ensureGalleryColumn(db) {
+  if (galleryColChecked) return;
+  try {
+    await db.prepare('ALTER TABLE catalog_categories ADD COLUMN gallery_photos TEXT').run();
+  } catch {
+    // Column already exists
+  }
+  galleryColChecked = true;
+}
+
 app.use('/api/*', cors());
 
 // ============================================================
@@ -144,16 +165,17 @@ function requirePermission(permKey) {
 // ============================================================
 app.get('/api/public/catalog', async (c) => {
   try {
+    await ensureGalleryColumn(c.env.DB);
     const { results } = await c.env.DB
       .prepare(
-        `SELECT cc.id, cc.name, cc.seat_capacity, cc.has_toilet, cc.toilet_label, cc.description, cc.photo_url,
+        `SELECT cc.id, cc.name, cc.seat_capacity, cc.has_toilet, cc.toilet_label, cc.description, cc.photo_url, cc.gallery_photos,
                 (SELECT COUNT(*) FROM fleet_units fu WHERE fu.category_id = cc.id) AS unit_count
          FROM catalog_categories cc
          WHERE cc.is_active = 1
          ORDER BY cc.sort_order ASC, cc.id ASC`
       )
       .all();
-    return c.json(results);
+    return c.json(results.map((r) => ({ ...r, gallery_photos: parseGallery(r.gallery_photos) })));
   } catch (err) {
     console.error('[Public Catalog Error]', err);
     return c.json({ message: 'Gagal memuat katalog armada.' }, 500);
@@ -1706,6 +1728,7 @@ app.post('/api/tenants/:id/so', authenticate, requirePermission('can_upload_so')
 // ============================================================
 app.get('/api/catalog', authenticate, async (c) => {
   try {
+    await ensureGalleryColumn(c.env.DB);
     const { results } = await c.env.DB
       .prepare(
         `SELECT cc.*,
@@ -1714,7 +1737,7 @@ app.get('/api/catalog', authenticate, async (c) => {
          ORDER BY cc.sort_order ASC, cc.id ASC`
       )
       .all();
-    return c.json(results);
+    return c.json(results.map((r) => ({ ...r, gallery_photos: parseGallery(r.gallery_photos) })));
   } catch (err) {
     console.error('[Catalog List Error]', err);
     return c.json({ message: 'Gagal memuat data katalog.' }, 500);
@@ -1723,14 +1746,20 @@ app.get('/api/catalog', authenticate, async (c) => {
 
 app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) => {
   try {
-    const body = await c.req.parseBody();
+    await ensureGalleryColumn(c.env.DB);
+    const body = await c.req.parseBody({ all: true });
     const name = String(body.name || '');
     const seat_capacity = body.seat_capacity;
     const has_toilet = body.has_toilet;
     const description = String(body.description || '');
     const is_active = body.is_active ?? '1';
     const sort_order = body.sort_order ?? '0';
-    const photo = body.photo;
+    const photo = Array.isArray(body.photo) ? body.photo[0] : body.photo;
+    const rawGalleryFiles = body.gallery_files
+      ? Array.isArray(body.gallery_files)
+        ? body.gallery_files
+        : [body.gallery_files]
+      : [];
 
     if (!name.trim() || !seat_capacity) {
       return c.json({ message: 'Nama kategori dan kapasitas kursi wajib diisi.' }, 400);
@@ -1746,11 +1775,21 @@ app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) =
       if (saved) photoUrl = saved.filePath;
     }
 
+    const gallery = [...parseGallery(body.existing_gallery)];
+    for (const gf of rawGalleryFiles) {
+      if (gf && typeof gf !== 'string' && gf.size > 0) {
+        const saved = await saveUploadedFile(db, gf, 'catalog', IMAGE_MIMES);
+        if (saved) {
+          gallery.push({ url: saved.filePath, label: saved.fileName.replace(/\.[^.]+$/, '') });
+        }
+      }
+    }
+
     const res = await db
       .prepare(
         `INSERT INTO catalog_categories
-         (name, seat_capacity, has_toilet, toilet_label, description, photo_url, is_active, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         (name, seat_capacity, has_toilet, toilet_label, description, photo_url, gallery_photos, is_active, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         name.trim(),
@@ -1759,6 +1798,7 @@ app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) =
         toiletLabel,
         description.trim() || null,
         photoUrl,
+        gallery.length ? JSON.stringify(gallery) : null,
         is_active === '0' || is_active === false ? 0 : 1,
         Number(sort_order || 0)
       )
@@ -1782,8 +1822,9 @@ app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) =
 
 app.put('/api/catalog/:id', authenticate, requirePermission('catalog'), async (c) => {
   try {
+    await ensureGalleryColumn(c.env.DB);
     const id = Number(c.req.param('id'));
-    const body = await c.req.parseBody();
+    const body = await c.req.parseBody({ all: true });
     const db = c.env.DB;
     const user = c.get('user');
 
@@ -1800,20 +1841,51 @@ app.put('/api/catalog/:id', authenticate, requirePermission('catalog'), async (c
       body.is_active === undefined ? existing.is_active : body.is_active === '0' || body.is_active === false ? 0 : 1;
     const sort_order = body.sort_order !== undefined ? Number(body.sort_order) : existing.sort_order;
 
+    const photo = Array.isArray(body.photo) ? body.photo[0] : body.photo;
     let photoUrl = existing.photo_url;
-    if (body.photo && typeof body.photo !== 'string' && body.photo.size > 0) {
-      const saved = await saveUploadedFile(db, body.photo, 'catalog', IMAGE_MIMES);
+    if (photo && typeof photo !== 'string' && photo.size > 0) {
+      const saved = await saveUploadedFile(db, photo, 'catalog', IMAGE_MIMES);
       if (saved) photoUrl = saved.filePath;
+    }
+
+    const rawGalleryFiles = body.gallery_files
+      ? Array.isArray(body.gallery_files)
+        ? body.gallery_files
+        : [body.gallery_files]
+      : [];
+    const nextGallery =
+      body.existing_gallery !== undefined
+        ? [...parseGallery(body.existing_gallery)]
+        : [...parseGallery(existing.gallery_photos)];
+
+    for (const gf of rawGalleryFiles) {
+      if (gf && typeof gf !== 'string' && gf.size > 0) {
+        const saved = await saveUploadedFile(db, gf, 'catalog', IMAGE_MIMES);
+        if (saved) {
+          nextGallery.push({ url: saved.filePath, label: saved.fileName.replace(/\.[^.]+$/, '') });
+        }
+      }
     }
 
     await db
       .prepare(
         `UPDATE catalog_categories
          SET name = ?, seat_capacity = ?, has_toilet = ?, toilet_label = ?, description = ?,
-             photo_url = ?, is_active = ?, sort_order = ?, updated_at = datetime('now')
+             photo_url = ?, gallery_photos = ?, is_active = ?, sort_order = ?, updated_at = datetime('now')
          WHERE id = ?`
       )
-      .bind(name.trim() || existing.name, Number(seat_capacity), toiletFlag, toiletLabel, description, photoUrl, activeFlag, sort_order, id)
+      .bind(
+        name.trim() || existing.name,
+        Number(seat_capacity),
+        toiletFlag,
+        toiletLabel,
+        description,
+        photoUrl,
+        nextGallery.length ? JSON.stringify(nextGallery) : null,
+        activeFlag,
+        sort_order,
+        id
+      )
       .run();
 
     await logActivity(db, {
