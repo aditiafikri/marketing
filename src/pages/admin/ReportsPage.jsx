@@ -315,6 +315,7 @@ export default function ReportsPage() {
             <option value="BELUM PANJAR">BELUM PANJAR</option>
             <option value="SUDAH PANJAR">SUDAH PANJAR</option>
             <option value="LUNAS">LUNAS</option>
+            <option value="PEMBATALAN">PEMBATALAN</option>
           </select>
         </div>
       </div>
@@ -348,9 +349,16 @@ export default function ReportsPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3.5 py-2 text-[11px] text-slate-600">
-          <span>
-            Armada Terbanyak: <strong className="text-slate-900">{s.most_used_unit || '-'}</strong>
-          </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <span>
+              Armada Terbanyak: <strong className="text-slate-900">{s.most_used_unit || '-'}</strong>
+            </span>
+            {Number(s.total_cancelled || 0) > 0 && (
+              <span className="text-rose-700">
+                Pembatalan: <strong>{s.total_cancelled}</strong>
+              </span>
+            )}
+          </div>
           <span>
             Kategori Terlaris: <strong className="text-slate-900">{s.most_rented_category || '-'}</strong>
           </span>
@@ -383,8 +391,10 @@ export default function ReportsPage() {
               ) : report.rows.length === 0 ? (
                 <tr><td colSpan={12} className="px-4 py-10 text-center text-slate-500">Tidak ada data penyewaan pada periode/filter ini.</td></tr>
               ) : (
-                report.rows.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50">
+                report.rows.map((r) => {
+                  const isCancelled = r.is_cancelled || r.payment_status === 'PEMBATALAN';
+                  return (
+                  <tr key={r.id} className={isCancelled ? 'bg-rose-50/45 hover:bg-rose-50/80' : 'hover:bg-slate-50'}>
                     <td className="px-3.5 py-3 whitespace-nowrap">
                       <div className="font-bold text-slate-900">{r.so_number || '-'}</div>
                       <div className="text-[10px] text-slate-400">{r.booking_number}</div>
@@ -403,16 +413,24 @@ export default function ReportsPage() {
                       </div>
                     </td>
                     <td className="px-3.5 py-3">{r.destination}</td>
-                    <td className="px-3.5 py-3 text-center font-extrabold text-blue-600 whitespace-nowrap">
+                    <td className={`px-3.5 py-3 text-center font-extrabold whitespace-nowrap ${isCancelled ? 'text-slate-400 line-through' : 'text-blue-600'}`}>
                       {r.total_days} Hari
                     </td>
-                    <td className="px-3.5 py-3 text-right font-semibold tabular-nums whitespace-nowrap">{formatRupiah(r.total_rental_price)}</td>
+                    <td className={`px-3.5 py-3 text-right font-semibold tabular-nums whitespace-nowrap ${isCancelled ? 'text-slate-400 line-through' : ''}`}>{formatRupiah(r.total_rental_price)}</td>
                     <td className="px-3.5 py-3 text-right text-amber-800 tabular-nums whitespace-nowrap">{formatRupiah(r.total_dp)}</td>
                     <td className="px-3.5 py-3 text-right font-bold text-emerald-700 tabular-nums whitespace-nowrap">{formatRupiah(r.total_paid)}</td>
-                    <td className="px-3.5 py-3 text-right font-bold text-red-700 tabular-nums whitespace-nowrap">{formatRupiah(r.remaining_amount)}</td>
-                    <td className="px-3.5 py-3"><PaymentStatusBadge status={r.payment_status} /></td>
+                    <td className={`px-3.5 py-3 text-right font-bold tabular-nums whitespace-nowrap ${isCancelled ? 'text-slate-400' : 'text-red-700'}`}>{formatRupiah(r.remaining_amount)}</td>
+                    <td className="px-3.5 py-3">
+                      <PaymentStatusBadge status={r.payment_status} />
+                      {isCancelled && r.cancellation_reason && (
+                        <div className="mt-1 max-w-[160px] text-[10px] text-rose-700 leading-tight">
+                          {r.cancellation_reason}
+                        </div>
+                      )}
+                    </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -573,22 +591,30 @@ export default function ReportsPage() {
                           </td>
                         </tr>
                       ) : (
-                        report.rows.map((r) => (
-                          <tr key={r.id}>
+                        report.rows.map((r) => {
+                          const isCancelled = r.is_cancelled || r.payment_status === 'PEMBATALAN';
+                          return (
+                          <tr key={r.id} className={isCancelled ? 'bg-rose-50/50' : ''}>
                             <td className="px-2.5 py-2 font-bold text-slate-900">{r.so_number || r.booking_number}</td>
                             <td className="px-2.5 py-2 font-semibold">{r.customer_name}</td>
                             <td className="px-2.5 py-2">{r.whatsapp_number}</td>
                             <td className="px-2.5 py-2">{r.category_name}</td>
                             <td className="px-2.5 py-2">{r.unit_name || '-'}</td>
                             <td className="px-2.5 py-2">{r.destination}</td>
-                            <td className="px-2.5 py-2 text-center font-bold text-blue-700">{r.total_days} Hari</td>
-                            <td className="px-2.5 py-2 text-right tabular-nums">{formatRupiah(r.total_rental_price)}</td>
+                            <td className={`px-2.5 py-2 text-center font-bold ${isCancelled ? 'text-slate-400 line-through' : 'text-blue-700'}`}>{r.total_days} Hari</td>
+                            <td className={`px-2.5 py-2 text-right tabular-nums ${isCancelled ? 'text-slate-400 line-through' : ''}`}>{formatRupiah(r.total_rental_price)}</td>
                             <td className="px-2.5 py-2 text-right tabular-nums">{formatRupiah(r.total_dp)}</td>
                             <td className="px-2.5 py-2 text-right font-bold text-emerald-700 tabular-nums">{formatRupiah(r.total_paid)}</td>
-                            <td className="px-2.5 py-2 text-right font-bold text-rose-700 tabular-nums">{formatRupiah(r.remaining_amount)}</td>
-                            <td className="px-2.5 py-2 font-bold">{r.payment_status}</td>
+                            <td className={`px-2.5 py-2 text-right font-bold tabular-nums ${isCancelled ? 'text-slate-400' : 'text-rose-700'}`}>{formatRupiah(r.remaining_amount)}</td>
+                            <td className={`px-2.5 py-2 font-bold ${isCancelled ? 'text-rose-700' : ''}`}>
+                              {r.payment_status}
+                              {isCancelled && r.cancellation_reason && (
+                                <div className="text-[9px] font-normal text-rose-600">{r.cancellation_reason}</div>
+                              )}
+                            </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>

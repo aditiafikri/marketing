@@ -38,7 +38,7 @@ function normalizeBackupUnits(raw, fallbackSeats = 48) {
 router.get('/', authenticate, requirePermission('bookings'), async (req, res) => {
   try {
     const { search, soNumber, startDate, endDate, paymentStatus, validationStatus, includeApproved } = req.query;
-    const where = includeApproved === '1' ? [] : ["b.validation_status <> 'DISETUJUI'"];
+    const where = includeApproved === '1' ? [] : ["b.validation_status NOT IN ('DISETUJUI', 'DIBATALKAN')"];
     const params = [];
 
     if (soNumber?.trim()) {
@@ -676,7 +676,7 @@ router.post('/:id/cancel-approval', authenticate, requirePermission('can_approve
     );
 
     await conn.query(
-      `UPDATE bookings SET validation_status = 'DITOLAK', rejection_reason = ?, fleet_unit_id = NULL WHERE id = ?`,
+      `UPDATE bookings SET validation_status = 'DIBATALKAN', rejection_reason = ? WHERE id = ?`,
       [reason?.trim() || 'Pembatalan penyewaan dikonfirmasi admin', id]
     );
 
@@ -686,12 +686,12 @@ router.post('/:id/cancel-approval', authenticate, requirePermission('can_approve
       action: 'CANCEL_APPROVED_BOOKING',
       entityType: 'booking',
       entityId: id,
-      bookingNumber: booking.booking_number,
-      description: `Membatalkan penyewaan ${booking.booking_number} dan melepaskan jadwal armada. Alasan: ${reason?.trim() || '-'}`,
+      bookingNumber: booking.so_number || booking.booking_number,
+      description: `Membatalkan penyewaan ${booking.so_number || booking.booking_number} (status di Laporan: PEMBATALAN) dan melepaskan jadwal armada. Alasan: ${reason?.trim() || '-'}`,
     });
 
     await conn.commit();
-    res.json({ message: 'Penyewaan dibatalkan dan jadwal armada telah dilepaskan.' });
+    res.json({ message: 'Penyewaan dibatalkan, jadwal armada dilepaskan, dan data tetap tercatat di Laporan dengan status PEMBATALAN.' });
   } catch (err) {
     await conn.rollback();
     res.status(500).json({ message: 'Gagal membatalkan penyewaan.' });

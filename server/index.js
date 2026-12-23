@@ -110,6 +110,18 @@ async function ensureMigrations() {
       console.log('[PO TAM API] Auto-migrated: added backup_units column to bookings.');
     }
 
+    const [valStatusCol] = await pool.query(
+      `SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'bookings' AND COLUMN_NAME = 'validation_status'`,
+      [dbName]
+    );
+    if (valStatusCol.length > 0 && !String(valStatusCol[0].COLUMN_TYPE || '').includes('DIBATALKAN')) {
+      await pool.query(
+        `ALTER TABLE bookings MODIFY COLUMN validation_status ENUM('BARU', 'MENUNGGU_PEMERIKSAAN', 'DISETUJUI', 'DITOLAK', 'MINTA_PERUBAHAN_JADWAL', 'DIBATALKAN') NOT NULL DEFAULT 'BARU'`
+      );
+      console.log('[PO TAM API] Auto-migrated: added DIBATALKAN to bookings.validation_status.');
+    }
+
     // Ensure 3-tier roles: Super Admin, Marketing (can edit), Petugas (read-only)
     const marketingPerms = {
       dashboard: true,

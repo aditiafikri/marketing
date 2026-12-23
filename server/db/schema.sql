@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS `bookings` (
   `backup_units` TEXT NULL,
   `trip_purpose` VARCHAR(150) NULL,
   `notes` TEXT NULL,
-  `validation_status` ENUM('BARU', 'MENUNGGU_PEMERIKSAAN', 'DISETUJUI', 'DITOLAK', 'MINTA_PERUBAHAN_JADWAL') NOT NULL DEFAULT 'BARU',
+  `validation_status` ENUM('BARU', 'MENUNGGU_PEMERIKSAAN', 'DISETUJUI', 'DITOLAK', 'MINTA_PERUBAHAN_JADWAL', 'DIBATALKAN') NOT NULL DEFAULT 'BARU',
   `rejection_reason` TEXT NULL,
   `driver_name` VARCHAR(120) NULL,
   `crew_name` VARCHAR(120) NULL,

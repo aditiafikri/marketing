@@ -1484,6 +1484,7 @@ export default function LandingPage() {
                 const st = trackResult.validation_status;
                 const isApproved = st === 'DISETUJUI';
                 const isRejected = st === 'DITOLAK';
+                const isCancelled = st === 'DIBATALKAN';
                 const isReschedule = st === 'MINTA_PERUBAHAN_JADWAL';
                 const step2Done = st !== 'BARU';
                 const step3Done = isApproved;
@@ -1506,7 +1507,7 @@ export default function LandingPage() {
                           className={`rounded-full px-3 py-1 text-[11px] font-extrabold ${
                             isApproved
                               ? 'bg-emerald-100 text-emerald-800'
-                              : isRejected
+                              : isRejected || isCancelled
                               ? 'bg-rose-100 text-rose-800'
                               : isReschedule
                               ? 'bg-purple-100 text-purple-800'
@@ -1515,6 +1516,8 @@ export default function LandingPage() {
                         >
                           {isApproved
                             ? 'DISETUJUI (ACC)'
+                            : isCancelled
+                            ? 'DIBATALKAN'
                             : isRejected
                             ? 'DITOLAK'
                             : isReschedule
@@ -1532,9 +1535,9 @@ export default function LandingPage() {
                       </div>
                     </div>
 
-                    {isRejected && trackResult.rejection_reason && (
+                    {(isRejected || isCancelled) && trackResult.rejection_reason && (
                       <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-rose-800">
-                        <strong>Alasan Penolakan:</strong> {trackResult.rejection_reason}
+                        <strong>{isCancelled ? 'Alasan Pembatalan:' : 'Alasan Penolakan:'}</strong> {trackResult.rejection_reason}
                       </div>
                     )}
 

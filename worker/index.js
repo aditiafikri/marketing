@@ -802,7 +802,7 @@ app.get('/api/bookings', authenticate, requirePermission('bookings'), async (c) 
     const validationStatus = c.req.query('validationStatus');
     const includeApproved = c.req.query('includeApproved');
 
-    const where = includeApproved === '1' ? [] : ["b.validation_status <> 'DISETUJUI'"];
+    const where = includeApproved === '1' ? [] : ["b.validation_status NOT IN ('DISETUJUI', 'DIBATALKAN')"];
     const params = [];
 
     if (soNumber?.trim()) {
@@ -1437,7 +1437,7 @@ app.post('/api/bookings/:id/cancel-approval', authenticate, requirePermission('c
       .run();
 
     await db
-      .prepare("UPDATE bookings SET validation_status = 'DITOLAK', rejection_reason = ?, fleet_unit_id = NULL, updated_at = datetime('now') WHERE id = ?")
+      .prepare("UPDATE bookings SET validation_status = 'DIBATALKAN', rejection_reason = ?, updated_at = datetime('now') WHERE id = ?")
       .bind(reason?.trim() || 'Pembatalan penyewaan dikonfirmasi admin', id)
       .run();
 
@@ -1447,11 +1447,11 @@ app.post('/api/bookings/:id/cancel-approval', authenticate, requirePermission('c
       action: 'CANCEL_APPROVED_BOOKING',
       entityType: 'booking',
       entityId: id,
-      bookingNumber: booking.booking_number,
-      description: `Membatalkan penyewaan ${booking.booking_number} dan melepaskan jadwal armada. Alasan: ${reason?.trim() || '-'}`,
+      bookingNumber: booking.so_number || booking.booking_number,
+      description: `Membatalkan penyewaan ${booking.so_number || booking.booking_number} (status di Laporan: PEMBATALAN) dan melepaskan jadwal armada. Alasan: ${reason?.trim() || '-'}`,
     });
 
-    return c.json({ message: 'Penyewaan dibatalkan dan jadwal armada telah dilepaskan.' });
+    return c.json({ message: 'Penyewaan dibatalkan, jadwal armada dilepaskan, dan data tetap tercatat di Laporan dengan status PEMBATALAN.' });
   } catch (err) {
     console.error('[Cancel Approval Error]', err);
     return c.json({ message: 'Gagal membatalkan penyewaan.' }, 500);
@@ -3142,7 +3142,7 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
     const categoryId = c.req.query('categoryId');
     const paymentStatus = c.req.query('paymentStatus');
 
-    const where = ["b.validation_status = 'DISETUJUI'"];
+    const where = ["b.validation_status IN ('DISETUJUI', 'DIBATALKAN')"];
     const params = [];
 
     if (soNumber?.trim()) {
@@ -3176,7 +3176,7 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
     }
     if (fleetUnitId && fleetUnitId !== 'ALL') {
       where.push(
-        "(b.fleet_unit_id = ? OR EXISTS (SELECT 1 FROM fleet_schedules fsf WHERE fsf.booking_id = b.id AND fsf.fleet_unit_id = ? AND fsf.status = 'ACTIVE'))"
+        "(b.fleet_unit_id = ? OR EXISTS (SELECT 1 FROM fleet_schedules fsf WHERE fsf.booking_id = b.id AND fsf.fleet_unit_id = ? AND (fsf.status = 'ACTIVE' OR (b.validation_status = 'DIBATALKAN' AND fsf.status = 'RELEASED'))))"
       );
       params.push(Number(fleetUnitId), Number(fleetUnitId));
     }
@@ -3184,8 +3184,10 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
       where.push('b.category_id = ?');
       params.push(Number(categoryId));
     }
-    if (paymentStatus && paymentStatus !== 'ALL') {
-      where.push('b.payment_status = ?');
+    if (paymentStatus === 'PEMBATALAN') {
+      where.push("b.validation_status = 'DIBATALKAN'");
+    } else if (paymentStatus && paymentStatus !== 'ALL') {
+      where.push("b.validation_status = 'DISETUJUI' AND b.payment_status = ?");
       params.push(paymentStatus);
     }
 
@@ -3195,6 +3197,7 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
         `SELECT
           b.id, b.booking_number, b.so_number, b.start_date, b.end_date, b.total_days,
           b.destination, b.pickup_point, b.backup_units,
+          b.validation_status, b.rejection_reason,
           b.total_rental_price, b.total_paid, b.remaining_amount, b.payment_status,
           c.full_name AS customer_name, c.whatsapp_number,
           cc.id AS category_id, cc.name AS category_name,
@@ -3222,6 +3225,7 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
         : [];
       const backupLabels = backupUnits.map((u) => `${u.unit_name} (Backup)`);
       const combinedName = [...regularNames, ...backupLabels].join(', ');
+      const isCancelled = r.validation_status === 'DIBATALKAN';
       return {
         ...r,
         backup_units: backupUnits,
@@ -3229,9 +3233,14 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
         unit_name: combinedName || '-',
         assigned_unit_count: regularNames.length + backupUnits.length,
         unit_code: r.unit_code || (backupUnits.length ? `${backupUnits[0].unit_name} (Backup)` : null),
+        is_cancelled: isCancelled,
+        cancellation_reason: isCancelled ? r.rejection_reason : null,
+        payment_status: isCancelled ? 'PEMBATALAN' : r.payment_status,
       };
     });
 
+    let totalRentals = 0;
+    let totalCancelled = 0;
     let totalOperationalDays = 0;
     let totalRevenue = 0;
     let totalDp = 0;
@@ -3241,6 +3250,11 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
     const categoryUsage = {};
 
     for (const r of enrichedRows) {
+      if (r.is_cancelled) {
+        totalCancelled += 1;
+        continue;
+      }
+      totalRentals += 1;
       totalOperationalDays += Number(r.total_days || 0);
       totalRevenue += Number(r.total_rental_price || 0);
       totalDp += Number(r.total_dp || 0);
@@ -3265,7 +3279,8 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
     return c.json({
       rows: enrichedRows,
       summary: {
-        total_rentals: enrichedRows.length,
+        total_rentals: totalRentals,
+        total_cancelled: totalCancelled,
         total_operational_days: totalOperationalDays,
         total_revenue: totalRevenue,
         total_dp: totalDp,
