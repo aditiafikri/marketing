@@ -78,6 +78,45 @@ async function ensureGalleryColumn(db) {
   galleryColChecked = true;
 }
 
+function normalizeBackupUnits(raw, fallbackSeats = 48) {
+  if (!raw) return [];
+  let arr = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((u, idx) => {
+      const name = String(u?.unit_name || '').trim();
+      if (!name) return null;
+      const cap = Number(u?.seat_capacity || fallbackSeats || 48);
+      return {
+        id: String(u?.id || `backup-${Date.now()}-${idx}`),
+        unit_name: name,
+        plate_number: String(u?.plate_number || '').trim().toUpperCase(),
+        seat_capacity: Number.isFinite(cap) && cap > 0 ? cap : Number(fallbackSeats || 48),
+        notes: String(u?.notes || '').trim(),
+        is_backup: true,
+      };
+    })
+    .filter(Boolean);
+}
+
+let backupColChecked = false;
+async function ensureBackupUnitsColumn(db) {
+  if (backupColChecked) return;
+  try {
+    await db.prepare('ALTER TABLE bookings ADD COLUMN backup_units TEXT').run();
+  } catch {
+    // Column already exists
+  }
+  backupColChecked = true;
+}
+
 app.use('/api/*', cors());
 
 // ============================================================
@@ -1154,6 +1193,7 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
     const uang_tol = String(body.uang_tol || 'TIDAK INCLUDE');
     const so_notes = String(body.so_notes || '');
     const soFile = body.so_file;
+    const backupUnits = normalizeBackupUnits(body.backup_units, 48);
 
     let selectedIds = [];
     if (fleet_unit_ids) {
@@ -1171,8 +1211,8 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
     }
     selectedIds = [...new Set(selectedIds)];
 
-    if (selectedIds.length === 0) {
-      return c.json({ message: 'Minimal 1 unit armada wajib dipilih saat menyetujui booking.' }, 400);
+    if (selectedIds.length === 0 && backupUnits.length === 0) {
+      return c.json({ message: 'Minimal 1 unit armada (unit PO TAM atau unit backup) wajib dipilih saat menyetujui booking.' }, 400);
     }
 
     const validToggle = (v) => (v === 'INCLUDE' || v === 'TIDAK INCLUDE' ? v : 'TIDAK INCLUDE');
@@ -1182,6 +1222,7 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
     }
 
     const db = c.env.DB;
+    await ensureBackupUnitsColumn(db);
     const user = c.get('user');
     const booking = await db.prepare('SELECT * FROM bookings WHERE id = ?').bind(id).first();
     if (!booking) return c.json({ message: 'Data booking tidak ditemukan.' }, 404);
@@ -1190,47 +1231,52 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
     }
 
     const effectiveCategoryId = category_id ? Number(category_id) : booking.category_id;
-    const placeholders = selectedIds.map(() => '?').join(',');
-    const { results: units } = await db
-      .prepare(`SELECT * FROM fleet_units WHERE id IN (${placeholders}) ORDER BY id ASC`)
-      .bind(...selectedIds)
-      .all();
+    let units = [];
 
-    if (units.length !== selectedIds.length) {
-      return c.json({ message: 'Sebagian unit armada tidak ditemukan.' }, 404);
-    }
+    if (selectedIds.length > 0) {
+      const placeholders = selectedIds.map(() => '?').join(',');
+      const { results: unitRows } = await db
+        .prepare(`SELECT * FROM fleet_units WHERE id IN (${placeholders}) ORDER BY id ASC`)
+        .bind(...selectedIds)
+        .all();
+      units = unitRows;
 
-    for (const unit of units) {
-      if (unit.category_id !== effectiveCategoryId) {
-        return c.json({ message: `Unit ${unit.unit_name} tidak sesuai dengan kategori katalog yang dipilih.` }, 400);
+      if (units.length !== selectedIds.length) {
+        return c.json({ message: 'Sebagian unit armada tidak ditemukan.' }, 404);
       }
-      if (unit.operational_status === 'MAINTENANCE') {
-        return c.json({ message: `Unit ${unit.unit_name} sedang MAINTENANCE dan tidak dapat dipilih.` }, 409);
+
+      for (const unit of units) {
+        if (unit.category_id !== effectiveCategoryId) {
+          return c.json({ message: `Unit ${unit.unit_name} tidak sesuai dengan kategori katalog yang dipilih.` }, 400);
+        }
+        if (unit.operational_status === 'MAINTENANCE') {
+          return c.json({ message: `Unit ${unit.unit_name} sedang MAINTENANCE dan tidak dapat dipilih.` }, 409);
+        }
       }
-    }
 
-    const conflict = await db
-      .prepare(
-        `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
-         FROM fleet_schedules fs
-         JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
-         JOIN bookings b ON b.id = fs.booking_id
-         WHERE fs.fleet_unit_id IN (${placeholders})
-           AND fs.status = 'ACTIVE'
-           AND fs.start_date <= ?
-           AND fs.end_date >= ?
-         LIMIT 1`
-      )
-      .bind(...selectedIds, booking.end_date, booking.start_date)
-      .first();
+      const conflict = await db
+        .prepare(
+          `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
+           FROM fleet_schedules fs
+           JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
+           JOIN bookings b ON b.id = fs.booking_id
+           WHERE fs.fleet_unit_id IN (${placeholders})
+             AND fs.status = 'ACTIVE'
+             AND fs.start_date <= ?
+             AND fs.end_date >= ?
+           LIMIT 1`
+        )
+        .bind(...selectedIds, booking.end_date, booking.start_date)
+        .first();
 
-    if (conflict) {
-      return c.json(
-        {
-          message: `Gagal ACC: Unit ${conflict.unit_name} bentrok jadwal dengan ${conflict.so_number || conflict.booking_number} (${conflict.start_date} s.d. ${conflict.end_date}).`,
-        },
-        409
-      );
+      if (conflict) {
+        return c.json(
+          {
+            message: `Gagal ACC: Unit ${conflict.unit_name} bentrok jadwal dengan ${conflict.so_number || conflict.booking_number} (${conflict.start_date} s.d. ${conflict.end_date}).`,
+          },
+          409
+        );
+      }
     }
 
     const finalSoNumber = so_number.trim() || booking.so_number || null;
@@ -1244,6 +1290,8 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
       }
     }
 
+    const totalBusCount = units.length + backupUnits.length;
+
     await db
       .prepare(
         `UPDATE bookings
@@ -1252,6 +1300,7 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
              category_id = ?,
              fleet_unit_id = ?,
              bus_count = ?,
+             backup_units = ?,
              driver_name = ?,
              crew_name = ?,
              total_rental_price = ?,
@@ -1264,8 +1313,9 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
       .bind(
         finalSoNumber,
         effectiveCategoryId,
-        units[0].id,
-        units.length,
+        units[0]?.id || null,
+        totalBusCount,
+        backupUnits.length ? JSON.stringify(backupUnits) : null,
         driver_name.trim() || null,
         crew_name.trim() || null,
         rentalPrice,
@@ -1315,7 +1365,10 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
 
     await recalculateBookingPayment(db, id);
 
-    const unitNamesSummary = units.map((u) => `${u.unit_name} (${u.plate_number})`).join(', ');
+    const unitNamesSummary = [
+      ...units.map((u) => `${u.unit_name} (${u.plate_number})`),
+      ...backupUnits.map((u) => `${u.unit_name} [Backup${u.plate_number ? ` - ${u.plate_number}` : ''}]`),
+    ].join(', ');
     await logActivity(db, {
       userId: user.id,
       userName: user.full_name,
@@ -1323,10 +1376,10 @@ app.post('/api/bookings/:id/approve', authenticate, requirePermission('can_appro
       entityType: 'booking',
       entityId: id,
       bookingNumber: finalSoNumber || booking.booking_number,
-      description: `Menyetujui (ACC) booking ${finalSoNumber || booking.booking_number}, menetapkan ${units.length} armada: ${unitNamesSummary}, harga sewa Rp${rentalPrice.toLocaleString('id-ID')}${soSaved ? ', dan mengunggah dokumen SO' : ''}.`,
+      description: `Menyetujui (ACC) booking ${finalSoNumber || booking.booking_number}, menetapkan ${totalBusCount} armada: ${unitNamesSummary}, harga sewa Rp${rentalPrice.toLocaleString('id-ID')}${soSaved ? ', dan mengunggah dokumen SO' : ''}.`,
     });
 
-    return c.json({ message: `Booking ${finalSoNumber || booking.booking_number} berhasil di-ACC (${units.length} armada dikunci).` });
+    return c.json({ message: `Booking ${finalSoNumber || booking.booking_number} berhasil di-ACC (${totalBusCount} armada ditetapkan).` });
   } catch (err) {
     console.error('[Approve Booking Error]', err);
     return c.json({ message: err.message || 'Gagal menyetujui booking.' }, 500);
@@ -1436,16 +1489,17 @@ app.get('/api/tenants', authenticate, requirePermission('tenants'), async (c) =>
       params.push(paymentStatus);
     }
 
+    await ensureBackupUnitsColumn(c.env.DB);
     const { results } = await c.env.DB
       .prepare(
         `SELECT
           b.id, b.booking_number, b.so_number, b.start_date, b.end_date, b.total_days,
-          b.pickup_point, b.destination, b.route, b.passenger_count, b.bus_count, b.trip_purpose,
+          b.pickup_point, b.destination, b.route, b.passenger_count, b.bus_count, b.backup_units, b.trip_purpose,
           b.driver_name, b.crew_name,
           b.total_rental_price, b.total_paid, b.remaining_amount, b.payment_status,
           b.approved_at, b.created_at,
           c.full_name AS customer_name, c.whatsapp_number, c.address_or_institution,
-          cc.name AS category_name,
+          cc.name AS category_name, cc.seat_capacity AS category_capacity,
           fu.id AS fleet_unit_id, fu.unit_code, fu.unit_name, fu.plate_number, fu.seat_capacity AS unit_capacity,
           (SELECT GROUP_CONCAT(fu2.unit_name, ', ')
            FROM fleet_schedules fs2 JOIN fleet_units fu2 ON fu2.id = fs2.fleet_unit_id
@@ -1462,7 +1516,20 @@ app.get('/api/tenants', authenticate, requirePermission('tenants'), async (c) =>
       .bind(...params)
       .all();
 
-    return c.json(results);
+    const enriched = results.map((r) => {
+      const backupUnits = normalizeBackupUnits(r.backup_units, r.category_capacity || 48);
+      const regularNames = r.assigned_unit_names ? [r.assigned_unit_names] : [];
+      const backupNames = backupUnits.map((u) => `${u.unit_name} (Backup)`);
+      const combinedNames = [...regularNames, ...backupNames].join(', ');
+      return {
+        ...r,
+        backup_units: backupUnits,
+        assigned_unit_names: combinedNames || r.unit_name || r.unit_code || null,
+        assigned_unit_count: Number(r.assigned_unit_count || 0) + backupUnits.length,
+      };
+    });
+
+    return c.json(enriched);
   } catch (err) {
     console.error('[Tenants List Error]', err);
     return c.json({ message: 'Gagal memuat data penyewa.' }, 500);
@@ -1473,6 +1540,7 @@ app.get('/api/tenants/:id', authenticate, requirePermission('tenants'), async (c
   try {
     const id = Number(c.req.param('id'));
     const db = c.env.DB;
+    await ensureBackupUnitsColumn(db);
     const tenant = await db
       .prepare(
         `SELECT
@@ -1538,9 +1606,12 @@ app.get('/api/tenants/:id', authenticate, requirePermission('tenants'), async (c
       .bind(id)
       .all();
 
+    const backupUnits = normalizeBackupUnits(tenant.backup_units, tenant.category_capacity || 48);
+
     return c.json({
       ...tenant,
       assigned_units: assignedUnits,
+      backup_units: backupUnits,
       payment_settings: paymentSettings || {
         harga_sewa_bus: 'INCLUDE',
         uang_panjar_dp: 'INCLUDE',
@@ -1588,10 +1659,95 @@ app.put('/api/tenants/:id/crew', authenticate, requirePermission('tenants'), asy
   }
 });
 
+app.put('/api/tenants/:id/schedule', authenticate, requirePermission('tenants'), async (c) => {
+  try {
+    const id = Number(c.req.param('id'));
+    const { start_date, end_date, reason } = await c.req.json();
+    const totalDays = calculateTotalDays(start_date, end_date);
+    if (!start_date || !end_date || totalDays <= 0) {
+      return c.json({ message: 'Tanggal selesai harus sama atau lebih besar dari tanggal mulai.' }, 400);
+    }
+
+    const db = c.env.DB;
+    await ensureBackupUnitsColumn(db);
+    const user = c.get('user');
+    const booking = await db
+      .prepare("SELECT * FROM bookings WHERE id = ? AND validation_status = 'DISETUJUI'")
+      .bind(id)
+      .first();
+    if (!booking) return c.json({ message: 'Data penyewa tidak ditemukan.' }, 404);
+
+    const { results: activeScheds } = await db
+      .prepare("SELECT fleet_unit_id FROM fleet_schedules WHERE booking_id = ? AND status = 'ACTIVE'")
+      .bind(id)
+      .all();
+    const unitIds = [...new Set(activeScheds.map((s) => s.fleet_unit_id).filter(Boolean))];
+
+    if (unitIds.length > 0) {
+      const placeholders = unitIds.map(() => '?').join(',');
+      const conflict = await db
+        .prepare(
+          `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
+           FROM fleet_schedules fs
+           JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
+           JOIN bookings b ON b.id = fs.booking_id
+           WHERE fs.fleet_unit_id IN (${placeholders})
+             AND fs.status = 'ACTIVE'
+             AND fs.booking_id <> ?
+             AND fs.start_date <= ?
+             AND fs.end_date >= ?
+           LIMIT 1`
+        )
+        .bind(...unitIds, id, end_date, start_date)
+        .first();
+      if (conflict) {
+        return c.json(
+          {
+            message: `Jadwal bentrok: Unit ${conflict.unit_name} sudah terpakai oleh ${conflict.so_number || conflict.booking_number} (${conflict.start_date} s.d. ${conflict.end_date}).`,
+          },
+          409
+        );
+      }
+    }
+
+    await db
+      .prepare("UPDATE bookings SET start_date = ?, end_date = ?, total_days = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(start_date, end_date, totalDays, id)
+      .run();
+
+    if (unitIds.length > 0) {
+      await db
+        .prepare("UPDATE fleet_schedules SET start_date = ?, end_date = ? WHERE booking_id = ? AND status = 'ACTIVE'")
+        .bind(start_date, end_date, id)
+        .run();
+    }
+
+    await logActivity(db, {
+      userId: user.id,
+      userName: user.full_name,
+      action: 'UPDATE_SCHEDULE',
+      entityType: 'booking',
+      entityId: id,
+      bookingNumber: booking.so_number || booking.booking_number,
+      description: `Mengubah jadwal ${booking.so_number || booking.booking_number} dari ${booking.start_date} s.d. ${booking.end_date} menjadi ${start_date} s.d. ${end_date} (${totalDays} hari). Alasan: ${reason?.trim() || '-'}`,
+    });
+
+    return c.json({
+      message: `Jadwal berhasil diperbarui menjadi ${start_date} s.d. ${end_date} (${totalDays} hari).`,
+      start_date,
+      end_date,
+      total_days: totalDays,
+    });
+  } catch (err) {
+    console.error('[Update Schedule Error]', err);
+    return c.json({ message: 'Gagal memperbarui jadwal penyewaan.' }, 500);
+  }
+});
+
 app.put('/api/tenants/:id/fleet-unit', authenticate, requirePermission('tenants'), async (c) => {
   try {
     const id = Number(c.req.param('id'));
-    const { category_id, fleet_unit_id, fleet_unit_ids, reason } = await c.req.json();
+    const { category_id, fleet_unit_id, fleet_unit_ids, backup_units, reason } = await c.req.json();
 
     let selectedIds = [];
     if (Array.isArray(fleet_unit_ids)) {
@@ -1601,11 +1757,14 @@ app.put('/api/tenants/:id/fleet-unit', authenticate, requirePermission('tenants'
     }
     selectedIds = [...new Set(selectedIds)];
 
-    if (selectedIds.length === 0) {
-      return c.json({ message: 'Minimal 1 unit armada pengganti wajib dipilih.' }, 400);
+    const backupUnits = normalizeBackupUnits(backup_units, 48);
+
+    if (selectedIds.length === 0 && backupUnits.length === 0) {
+      return c.json({ message: 'Minimal 1 unit armada (unit PO TAM atau unit backup) wajib dipilih.' }, 400);
     }
 
     const db = c.env.DB;
+    await ensureBackupUnitsColumn(db);
     const user = c.get('user');
     const booking = await db
       .prepare("SELECT * FROM bookings WHERE id = ? AND validation_status = 'DISETUJUI'")
@@ -1614,53 +1773,58 @@ app.put('/api/tenants/:id/fleet-unit', authenticate, requirePermission('tenants'
     if (!booking) return c.json({ message: 'Data penyewa tidak ditemukan.' }, 404);
 
     const effectiveCategoryId = category_id ? Number(category_id) : booking.category_id;
-    const placeholders = selectedIds.map(() => '?').join(',');
-    const { results: newUnits } = await db
-      .prepare(`SELECT * FROM fleet_units WHERE id IN (${placeholders}) ORDER BY id ASC`)
-      .bind(...selectedIds)
-      .all();
+    let newUnits = [];
 
-    if (newUnits.length !== selectedIds.length) {
-      return c.json({ message: 'Sebagian unit armada pengganti tidak ditemukan.' }, 404);
-    }
+    if (selectedIds.length > 0) {
+      const placeholders = selectedIds.map(() => '?').join(',');
+      const { results: unitRows } = await db
+        .prepare(`SELECT * FROM fleet_units WHERE id IN (${placeholders}) ORDER BY id ASC`)
+        .bind(...selectedIds)
+        .all();
+      newUnits = unitRows;
 
-    for (const u of newUnits) {
-      if (u.category_id !== effectiveCategoryId) {
-        return c.json({ message: `Unit ${u.unit_name} tidak sesuai dengan kategori katalog yang dipilih.` }, 400);
+      if (newUnits.length !== selectedIds.length) {
+        return c.json({ message: 'Sebagian unit armada pengganti tidak ditemukan.' }, 404);
       }
-      if (u.operational_status === 'MAINTENANCE') {
-        return c.json({ message: `Unit ${u.unit_name} (${u.plate_number}) sedang MAINTENANCE dan tidak dapat dipilih.` }, 409);
+
+      for (const u of newUnits) {
+        if (u.category_id !== effectiveCategoryId) {
+          return c.json({ message: `Unit ${u.unit_name} tidak sesuai dengan kategori katalog yang dipilih.` }, 400);
+        }
+        if (u.operational_status === 'MAINTENANCE') {
+          return c.json({ message: `Unit ${u.unit_name} (${u.plate_number}) sedang MAINTENANCE dan tidak dapat dipilih.` }, 409);
+        }
       }
-    }
 
-    const conflict = await db
-      .prepare(
-        `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
-         FROM fleet_schedules fs
-         JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
-         JOIN bookings b ON b.id = fs.booking_id
-         WHERE fs.fleet_unit_id IN (${placeholders})
-           AND fs.status = 'ACTIVE'
-           AND fs.booking_id <> ?
-           AND fs.start_date <= ?
-           AND fs.end_date >= ?
-         LIMIT 1`
-      )
-      .bind(...selectedIds, id, booking.end_date, booking.start_date)
-      .first();
+      const conflict = await db
+        .prepare(
+          `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
+           FROM fleet_schedules fs
+           JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
+           JOIN bookings b ON b.id = fs.booking_id
+           WHERE fs.fleet_unit_id IN (${placeholders})
+             AND fs.status = 'ACTIVE'
+             AND fs.booking_id <> ?
+             AND fs.start_date <= ?
+             AND fs.end_date >= ?
+           LIMIT 1`
+        )
+        .bind(...selectedIds, id, booking.end_date, booking.start_date)
+        .first();
 
-    if (conflict) {
-      return c.json(
-        {
-          message: `Unit ${conflict.unit_name} bentrok jadwal dengan ${conflict.so_number || conflict.booking_number} (${conflict.start_date} s.d. ${conflict.end_date}).`,
-        },
-        409
-      );
+      if (conflict) {
+        return c.json(
+          {
+            message: `Unit ${conflict.unit_name} bentrok jadwal dengan ${conflict.so_number || conflict.booking_number} (${conflict.start_date} s.d. ${conflict.end_date}).`,
+          },
+          409
+        );
+      }
     }
 
     await db
       .prepare("UPDATE fleet_schedules SET status = 'RELEASED', notes = ? WHERE booking_id = ? AND status = 'ACTIVE'")
-      .bind(reason?.trim() || 'Penggantian unit armada oleh admin', id)
+      .bind(reason?.trim() || 'Penggantian unit armada oleh admin/marketing', id)
       .run();
 
     for (const u of newUnits) {
@@ -1673,12 +1837,23 @@ app.put('/api/tenants/:id/fleet-unit', authenticate, requirePermission('tenants'
         .run();
     }
 
+    const totalBusCount = newUnits.length + backupUnits.length;
     await db
-      .prepare("UPDATE bookings SET category_id = ?, fleet_unit_id = ?, bus_count = ?, updated_at = datetime('now') WHERE id = ?")
-      .bind(effectiveCategoryId, newUnits[0].id, newUnits.length, id)
+      .prepare("UPDATE bookings SET category_id = ?, fleet_unit_id = ?, bus_count = ?, backup_units = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(
+        effectiveCategoryId,
+        newUnits[0]?.id || null,
+        totalBusCount,
+        backupUnits.length ? JSON.stringify(backupUnits) : null,
+        id
+      )
       .run();
 
-    const summary = newUnits.map((u) => `${u.unit_name} (${u.plate_number})`).join(', ');
+    const regularSummary = newUnits.map((u) => `${u.unit_name} (${u.plate_number})`);
+    const backupSummary = backupUnits.map((u) => `${u.unit_name} [Backup${u.plate_number ? ` - ${u.plate_number}` : ''}]`);
+    const summary = [...regularSummary, ...backupSummary].join(', ');
+    const shortNames = [...newUnits.map((u) => u.unit_name), ...backupUnits.map((u) => `${u.unit_name} (Backup)`)].join(', ');
+
     await logActivity(db, {
       userId: user.id,
       userName: user.full_name,
@@ -1686,11 +1861,11 @@ app.put('/api/tenants/:id/fleet-unit', authenticate, requirePermission('tenants'
       entityType: 'booking',
       entityId: id,
       bookingNumber: booking.so_number || booking.booking_number,
-      description: `Memperbarui unit armada ${booking.so_number || booking.booking_number} menjadi ${newUnits.length} unit: ${summary}. Alasan: ${reason?.trim() || '-'}`,
+      description: `Memperbarui unit armada ${booking.so_number || booking.booking_number} menjadi ${totalBusCount} unit: ${summary}. Alasan: ${reason?.trim() || '-'}`,
     });
 
     return c.json({
-      message: `Unit armada berhasil diperbarui (${newUnits.length} unit: ${newUnits.map((u) => u.unit_name).join(', ')}).`,
+      message: `Unit armada berhasil diperbarui (${totalBusCount} unit: ${shortNames}).`,
     });
   } catch (err) {
     console.error('[Swap Fleet Unit Error]', err);
@@ -2929,15 +3104,19 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
       params.push(paymentStatus);
     }
 
+    await ensureBackupUnitsColumn(c.env.DB);
     const { results: rows } = await c.env.DB
       .prepare(
         `SELECT
           b.id, b.booking_number, b.so_number, b.start_date, b.end_date, b.total_days,
-          b.destination, b.pickup_point,
+          b.destination, b.pickup_point, b.backup_units,
           b.total_rental_price, b.total_paid, b.remaining_amount, b.payment_status,
           c.full_name AS customer_name, c.whatsapp_number,
           cc.id AS category_id, cc.name AS category_name,
           fu.id AS fleet_unit_id, fu.unit_code, fu.unit_name, fu.plate_number,
+          (SELECT GROUP_CONCAT(fu2.unit_name, ', ')
+           FROM fleet_schedules fs2 JOIN fleet_units fu2 ON fu2.id = fs2.fleet_unit_id
+           WHERE fs2.booking_id = b.id AND fs2.status = 'ACTIVE') AS assigned_unit_names,
           COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.booking_id = b.id AND p.payment_type = 'DP'), 0) AS total_dp
         FROM bookings b
         JOIN customers c ON c.id = b.customer_id
@@ -2949,6 +3128,18 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
       .bind(...params)
       .all();
 
+    const enrichedRows = rows.map((r) => {
+      const backupUnits = normalizeBackupUnits(r.backup_units, 48);
+      const backupLabel = backupUnits.map((u) => `${u.unit_name} (Backup)`).join(', ');
+      const combinedName = [r.assigned_unit_names || r.unit_name, backupLabel].filter(Boolean).join(', ');
+      return {
+        ...r,
+        backup_units: backupUnits,
+        unit_name: combinedName || r.unit_name || '-',
+        unit_code: r.unit_code || (backupUnits.length ? `${backupUnits[0].unit_name} (Backup)` : null),
+      };
+    });
+
     let totalOperationalDays = 0;
     let totalRevenue = 0;
     let totalDp = 0;
@@ -2957,16 +3148,18 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
     const unitUsage = {};
     const categoryUsage = {};
 
-    for (const r of rows) {
+    for (const r of enrichedRows) {
       totalOperationalDays += Number(r.total_days || 0);
       totalRevenue += Number(r.total_rental_price || 0);
       totalDp += Number(r.total_dp || 0);
       totalPaid += Number(r.total_paid || 0);
       totalRemaining += Number(r.remaining_amount || 0);
 
-      if (r.unit_code) {
+      if (r.unit_code && r.plate_number) {
         const key = `${r.unit_code} (${r.plate_number})`;
         unitUsage[key] = (unitUsage[key] || 0) + Number(r.total_days || 0);
+      } else if (r.unit_code) {
+        unitUsage[r.unit_code] = (unitUsage[r.unit_code] || 0) + Number(r.total_days || 0);
       }
       if (r.category_name) {
         categoryUsage[r.category_name] = (categoryUsage[r.category_name] || 0) + 1;
@@ -2977,9 +3170,9 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
     const topCategoryEntry = Object.entries(categoryUsage).sort((a, b) => b[1] - a[1])[0];
 
     return c.json({
-      rows,
+      rows: enrichedRows,
       summary: {
-        total_rentals: rows.length,
+        total_rentals: enrichedRows.length,
         total_operational_days: totalOperationalDays,
         total_revenue: totalRevenue,
         total_dp: totalDp,

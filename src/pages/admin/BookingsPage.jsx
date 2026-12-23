@@ -8,6 +8,7 @@ import {
   Eye,
   FileImage,
   MessageCircle,
+  Plus,
   Search,
   Upload,
   X,
@@ -49,6 +50,7 @@ export default function BookingsPage() {
     so_number: '',
     category_id: '',
     fleet_unit_ids: [],
+    backup_units: [],
     driver_name: '',
     crew_name: '',
     total_rental_price: '',
@@ -58,6 +60,7 @@ export default function BookingsPage() {
     so_notes: '',
   });
   const [soFile, setSoFile] = useState(null);
+  const [newBackup, setNewBackup] = useState({ unit_name: '', plate_number: '', seat_capacity: '48', notes: '' });
 
   // Reject modal state
   const [rejectModal, setRejectModal] = useState(false);
@@ -144,6 +147,7 @@ export default function BookingsPage() {
         so_number: selected.so_number || soNumberInput || '',
         category_id: String(selected.category_id),
         fleet_unit_ids: [],
+        backup_units: [],
         driver_name: selected.driver_name || '',
         crew_name: selected.crew_name || '',
         total_rental_price: selected.total_rental_price > 0 ? String(selected.total_rental_price) : '',
@@ -151,6 +155,12 @@ export default function BookingsPage() {
         uang_panjar_dp: selected.payment_settings?.uang_panjar_dp || 'INCLUDE',
         uang_tol: selected.payment_settings?.uang_tol || 'TIDAK INCLUDE',
         so_notes: '',
+      });
+      setNewBackup({
+        unit_name: '',
+        plate_number: '',
+        seat_capacity: String(selected.category_capacity || 48),
+        notes: '',
       });
       setSoFile(null);
       setApproveModal(true);
@@ -161,11 +171,52 @@ export default function BookingsPage() {
 
   async function handleApproveCategoryChange(newCatId) {
     setApproveForm((prev) => ({ ...prev, category_id: newCatId, fleet_unit_ids: [] }));
+    const cat = catalog.find((c) => String(c.id) === String(newCatId));
+    if (cat?.seat_capacity) {
+      setNewBackup((prev) => ({ ...prev, seat_capacity: String(cat.seat_capacity) }));
+    }
     try {
       await loadApproveUnits(selected.id, newCatId);
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     }
+  }
+
+  function addApproveBackupUnit() {
+    const name = newBackup.unit_name.trim();
+    if (!name) {
+      setFeedback({ type: 'error', text: 'Nama unit backup/tambahan wajib diisi.' });
+      return;
+    }
+    const activeCat = catalog.find((c) => String(c.id) === String(approveForm.category_id));
+    const cap = Number(newBackup.seat_capacity || activeCat?.seat_capacity || 48);
+    setApproveForm((prev) => ({
+      ...prev,
+      backup_units: [
+        ...prev.backup_units,
+        {
+          id: `backup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          unit_name: name,
+          plate_number: newBackup.plate_number.trim().toUpperCase(),
+          seat_capacity: Number.isFinite(cap) && cap > 0 ? cap : 48,
+          notes: newBackup.notes.trim(),
+          is_backup: true,
+        },
+      ],
+    }));
+    setNewBackup({
+      unit_name: '',
+      plate_number: '',
+      seat_capacity: String(activeCat?.seat_capacity || 48),
+      notes: '',
+    });
+  }
+
+  function removeApproveBackupUnit(backupId) {
+    setApproveForm((prev) => ({
+      ...prev,
+      backup_units: prev.backup_units.filter((u) => u.id !== backupId),
+    }));
   }
 
   function toggleApproveUnit(unitId) {
@@ -215,15 +266,15 @@ export default function BookingsPage() {
 
   async function handleApproveSubmit(e) {
     e.preventDefault();
-    if (!approveForm.fleet_unit_ids.length) {
-      setFeedback({ type: 'error', text: 'Silakan pilih minimal 1 unit armada yang tersedia terlebih dahulu.' });
+    if (!approveForm.fleet_unit_ids.length && !approveForm.backup_units.length) {
+      setFeedback({ type: 'error', text: 'Silakan pilih minimal 1 unit armada PO TAM atau tambahkan unit backup terlebih dahulu.' });
       return;
     }
     setActionBusy(true);
     try {
       const fd = new FormData();
       Object.entries(approveForm).forEach(([k, v]) => {
-        if (k === 'fleet_unit_ids') fd.append('fleet_unit_ids', JSON.stringify(v));
+        if (k === 'fleet_unit_ids' || k === 'backup_units') fd.append(k, JSON.stringify(v));
         else fd.append(k, v);
       });
       if (soFile) fd.append('so_file', soFile);
@@ -884,14 +935,20 @@ export default function BookingsPage() {
                   const recBuses = activeCat?.seat_capacity
                     ? Math.max(1, Math.ceil(Number(selected.passenger_count || 1) / Number(activeCat.seat_capacity)))
                     : 1;
-                  const totalSelectedSeats = availableUnits
+                  const totalSelectedRegularSeats = availableUnits
                     .filter((u) => approveForm.fleet_unit_ids.includes(u.id))
                     .reduce((sum, u) => sum + Number(u.seat_capacity || 0), 0);
+                  const totalBackupSeats = approveForm.backup_units.reduce(
+                    (sum, u) => sum + Number(u.seat_capacity || 0),
+                    0
+                  );
+                  const totalSelectedUnits = approveForm.fleet_unit_ids.length + approveForm.backup_units.length;
+                  const totalSelectedSeats = totalSelectedRegularSeats + totalBackupSeats;
                   const enough = totalSelectedSeats >= Number(selected.passenger_count || 0);
                   return (
                     <div
                       className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-[11px] font-semibold ${
-                        approveForm.fleet_unit_ids.length === 0
+                        totalSelectedUnits === 0
                           ? 'border-blue-200 bg-blue-50 text-blue-900'
                           : enough
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -900,10 +957,10 @@ export default function BookingsPage() {
                     >
                       <span>
                         Penumpang: <strong>{selected.passenger_count} org</strong> • Rekomendasi:{' '}
-                        <strong>{recBuses} Bus</strong> (bisa centang lebih dari 1 unit)
+                        <strong>{recBuses} Bus</strong> (bisa centang lebih dari 1 unit atau tambah backup)
                       </span>
                       <span>
-                        Dipilih: <strong>{approveForm.fleet_unit_ids.length} Unit</strong> ({totalSelectedSeats} Seat)
+                        Dipilih: <strong>{totalSelectedUnits} Unit</strong> ({totalSelectedSeats} Seat)
                       </span>
                     </div>
                   );
@@ -951,6 +1008,106 @@ export default function BookingsPage() {
                         </label>
                       );
                     })
+                  )}
+                </div>
+
+                {/* Backup / Temporary Additional Units (NOT saved to Data Armada) */}
+                <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-amber-950">
+                        Unit Tambahan / Backup (Tidak Masuk Data Armada)
+                      </div>
+                      <div className="text-[10px] text-amber-800/90">
+                        Gunakan jika memakai armada cadangan / rekanan sementara — tidak disimpan ke menu Data Armada.
+                      </div>
+                    </div>
+                    {approveForm.backup_units.length > 0 && (
+                      <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                        {approveForm.backup_units.length} Unit Backup
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-12">
+                    <input
+                      type="text"
+                      value={newBackup.unit_name}
+                      onChange={(e) => setNewBackup((prev) => ({ ...prev, unit_name: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addApproveBackupUnit();
+                        }
+                      }}
+                      placeholder="Nama unit backup * (mis. Bus Rekanan A)"
+                      className="sm:col-span-4 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={newBackup.plate_number}
+                      onChange={(e) => setNewBackup((prev) => ({ ...prev, plate_number: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addApproveBackupUnit();
+                        }
+                      }}
+                      placeholder="No. Polisi (opsional)"
+                      className="sm:col-span-3 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs uppercase"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      value={newBackup.seat_capacity}
+                      onChange={(e) => setNewBackup((prev) => ({ ...prev, seat_capacity: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          addApproveBackupUnit();
+                        }
+                      }}
+                      placeholder="Kursi"
+                      className="sm:col-span-2 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={addApproveBackupUnit}
+                      className="sm:col-span-3 inline-flex items-center justify-center gap-1 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah Backup
+                    </button>
+                  </div>
+
+                  {approveForm.backup_units.length > 0 && (
+                    <div className="space-y-1.5">
+                      {approveForm.backup_units.map((bu) => (
+                        <div
+                          key={bu.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                              <span>{bu.unit_name}</span>
+                              {bu.plate_number && <span className="text-slate-500 font-normal">({bu.plate_number})</span>}
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                                Backup
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500">{bu.seat_capacity} Seat • Tidak masuk Data Armada</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeApproveBackupUnit(bu.id)}
+                            className="rounded-lg p-1 text-rose-600 hover:bg-rose-50"
+                            title="Hapus unit backup"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
 

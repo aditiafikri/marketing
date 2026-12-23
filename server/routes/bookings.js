@@ -6,6 +6,34 @@ import { calculateTotalDays, logActivity, recalculateBookingPayment } from '../u
 
 const router = express.Router();
 
+function normalizeBackupUnits(raw, fallbackSeats = 48) {
+  if (!raw) return [];
+  let arr = raw;
+  if (typeof raw === 'string') {
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((u, idx) => {
+      const name = String(u?.unit_name || '').trim();
+      if (!name) return null;
+      const cap = Number(u?.seat_capacity || fallbackSeats || 48);
+      return {
+        id: String(u?.id || `backup-${Date.now()}-${idx}`),
+        unit_name: name,
+        plate_number: String(u?.plate_number || '').trim().toUpperCase(),
+        seat_capacity: Number.isFinite(cap) && cap > 0 ? cap : Number(fallbackSeats || 48),
+        notes: String(u?.notes || '').trim(),
+        is_backup: true,
+      };
+    })
+    .filter(Boolean);
+}
+
 // List incoming bookings (only non-ACC bookings by default; approved bookings move to Data Penyewa)
 router.get('/', authenticate, requirePermission('bookings'), async (req, res) => {
   try {
@@ -391,6 +419,7 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
     category_id,
     fleet_unit_id,
     fleet_unit_ids,
+    backup_units,
     driver_name,
     crew_name,
     total_rental_price,
@@ -417,8 +446,10 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
   }
   selectedIds = [...new Set(selectedIds)];
 
-  if (selectedIds.length === 0) {
-    return res.status(400).json({ message: 'Minimal 1 unit armada wajib dipilih saat menyetujui booking.' });
+  const backupUnits = normalizeBackupUnits(backup_units, 48);
+
+  if (selectedIds.length === 0 && backupUnits.length === 0) {
+    return res.status(400).json({ message: 'Minimal 1 unit armada (unit PO TAM atau unit backup) wajib dipilih saat menyetujui booking.' });
   }
 
   const validToggle = (v) => (v === 'INCLUDE' || v === 'TIDAK INCLUDE' ? v : 'TIDAK INCLUDE');
@@ -443,47 +474,51 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
     }
 
     const effectiveCategoryId = category_id ? Number(category_id) : booking.category_id;
+    let units = [];
 
-    // Lock all selected fleet unit rows to prevent concurrent double-booking
-    const [units] = await conn.query(
-      'SELECT * FROM fleet_units WHERE id IN (?) ORDER BY id ASC FOR UPDATE',
-      [selectedIds]
-    );
-    if (units.length !== selectedIds.length) {
-      await conn.rollback();
-      return res.status(404).json({ message: 'Sebagian unit armada tidak ditemukan.' });
-    }
-
-    for (const unit of units) {
-      if (unit.category_id !== effectiveCategoryId) {
+    if (selectedIds.length > 0) {
+      // Lock all selected fleet unit rows to prevent concurrent double-booking
+      const [rows] = await conn.query(
+        'SELECT * FROM fleet_units WHERE id IN (?) ORDER BY id ASC FOR UPDATE',
+        [selectedIds]
+      );
+      units = rows;
+      if (units.length !== selectedIds.length) {
         await conn.rollback();
-        return res.status(400).json({ message: `Unit ${unit.unit_name} tidak sesuai dengan kategori katalog yang dipilih.` });
+        return res.status(404).json({ message: 'Sebagian unit armada tidak ditemukan.' });
       }
-      if (unit.operational_status === 'MAINTENANCE') {
+
+      for (const unit of units) {
+        if (unit.category_id !== effectiveCategoryId) {
+          await conn.rollback();
+          return res.status(400).json({ message: `Unit ${unit.unit_name} tidak sesuai dengan kategori katalog yang dipilih.` });
+        }
+        if (unit.operational_status === 'MAINTENANCE') {
+          await conn.rollback();
+          return res.status(409).json({ message: `Unit ${unit.unit_name} sedang MAINTENANCE dan tidak dapat dipilih.` });
+        }
+      }
+
+      // Check overlapping active schedules in DB across all selected units
+      const [conflicts] = await conn.query(
+        `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
+         FROM fleet_schedules fs
+         JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
+         JOIN bookings b ON b.id = fs.booking_id
+         WHERE fs.fleet_unit_id IN (?)
+           AND fs.status = 'ACTIVE'
+           AND fs.start_date <= ?
+           AND fs.end_date >= ?`,
+        [selectedIds, booking.end_date, booking.start_date]
+      );
+
+      if (conflicts.length > 0) {
         await conn.rollback();
-        return res.status(409).json({ message: `Unit ${unit.unit_name} sedang MAINTENANCE dan tidak dapat dipilih.` });
+        const c = conflicts[0];
+        return res.status(409).json({
+          message: `Gagal ACC: Unit ${c.unit_name} bentrok jadwal dengan ${c.so_number || c.booking_number} (${c.start_date} s.d. ${c.end_date}).`,
+        });
       }
-    }
-
-    // Check overlapping active schedules in DB across all selected units
-    const [conflicts] = await conn.query(
-      `SELECT fs.id, fu.unit_name, b.booking_number, b.so_number, fs.start_date, fs.end_date
-       FROM fleet_schedules fs
-       JOIN fleet_units fu ON fu.id = fs.fleet_unit_id
-       JOIN bookings b ON b.id = fs.booking_id
-       WHERE fs.fleet_unit_id IN (?)
-         AND fs.status = 'ACTIVE'
-         AND fs.start_date <= ?
-         AND fs.end_date >= ?`,
-      [selectedIds, booking.end_date, booking.start_date]
-    );
-
-    if (conflicts.length > 0) {
-      await conn.rollback();
-      const c = conflicts[0];
-      return res.status(409).json({
-        message: `Gagal ACC: Unit ${c.unit_name} bentrok jadwal dengan ${c.so_number || c.booking_number} (${c.start_date} s.d. ${c.end_date}).`,
-      });
     }
 
     const finalSoNumber = so_number?.trim() || booking.so_number || null;
@@ -495,6 +530,8 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
       }
     }
 
+    const totalBusCount = units.length + backupUnits.length;
+
     // Approve booking
     await conn.query(
       `UPDATE bookings
@@ -503,6 +540,7 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
            category_id = ?,
            fleet_unit_id = ?,
            bus_count = ?,
+           backup_units = ?,
            driver_name = ?,
            crew_name = ?,
            total_rental_price = ?,
@@ -510,10 +548,21 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
            approved_at = NOW(),
            rejection_reason = NULL
        WHERE id = ?`,
-      [finalSoNumber, effectiveCategoryId, units[0].id, units.length, driver_name?.trim() || null, crew_name?.trim() || null, rentalPrice, req.user.id, id]
+      [
+        finalSoNumber,
+        effectiveCategoryId,
+        units[0]?.id || null,
+        totalBusCount,
+        backupUnits.length ? JSON.stringify(backupUnits) : null,
+        driver_name?.trim() || null,
+        crew_name?.trim() || null,
+        rentalPrice,
+        req.user.id,
+        id,
+      ]
     );
 
-    // Lock fleet schedule for EVERY selected unit
+    // Lock fleet schedule for EVERY selected regular PO TAM unit (backup units do NOT enter Data Armada)
     for (const unit of units) {
       await conn.query(
         `INSERT INTO fleet_schedules (fleet_unit_id, booking_id, start_date, end_date, status, created_by)
@@ -522,7 +571,10 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
       );
     }
 
-    const unitNamesSummary = units.map((u) => `${u.unit_name} (${u.plate_number})`).join(', ');
+    const unitNamesSummary = [
+      ...units.map((u) => `${u.unit_name} (${u.plate_number})`),
+      ...backupUnits.map((u) => `${u.unit_name} [Backup${u.plate_number ? ` - ${u.plate_number}` : ''}]`),
+    ].join(', ');
 
     // Upsert payment settings (strictly 3 components)
     await conn.query(
@@ -557,11 +609,11 @@ router.post('/:id/approve', authenticate, requirePermission('can_approve_booking
       entityType: 'booking',
       entityId: id,
       bookingNumber: finalSoNumber || booking.booking_number,
-      description: `Menyetujui (ACC) booking ${finalSoNumber || booking.booking_number}, menetapkan ${units.length} armada: ${unitNamesSummary}, harga sewa Rp${rentalPrice.toLocaleString('id-ID')}${req.file ? ', dan mengunggah dokumen SO' : ''}.`,
+      description: `Menyetujui (ACC) booking ${finalSoNumber || booking.booking_number}, menetapkan ${totalBusCount} armada: ${unitNamesSummary}, harga sewa Rp${rentalPrice.toLocaleString('id-ID')}${req.file ? ', dan mengunggah dokumen SO' : ''}.`,
     });
 
     await conn.commit();
-    res.json({ message: `Booking ${finalSoNumber || booking.booking_number} berhasil di-ACC (${units.length} armada dikunci).` });
+    res.json({ message: `Booking ${finalSoNumber || booking.booking_number} berhasil di-ACC (${totalBusCount} armada ditetapkan).` });
   } catch (err) {
     await conn.rollback();
     console.error('[Approve Booking Error]', err);

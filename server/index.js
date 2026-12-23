@@ -100,6 +100,16 @@ async function ensureMigrations() {
       console.log('[PO TAM API] Auto-migrated: added gallery_photos column to catalog_categories.');
     }
 
+    const [backupCol] = await pool.query(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'bookings' AND COLUMN_NAME = 'backup_units'`,
+      [dbName]
+    );
+    if (backupCol.length === 0) {
+      await pool.query(`ALTER TABLE bookings ADD COLUMN backup_units TEXT NULL AFTER bus_count`);
+      console.log('[PO TAM API] Auto-migrated: added backup_units column to bookings.');
+    }
+
     // Ensure 3-tier roles: Super Admin, Marketing (can edit), Petugas (read-only)
     const marketingPerms = {
       dashboard: true,

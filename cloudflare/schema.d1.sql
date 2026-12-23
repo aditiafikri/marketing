@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   route TEXT,
   passenger_count INTEGER NOT NULL,
   bus_count INTEGER NOT NULL DEFAULT 1,
+  backup_units TEXT,
   trip_purpose TEXT,
   notes TEXT,
   validation_status TEXT NOT NULL DEFAULT 'BARU',

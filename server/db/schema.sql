@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS `bookings` (
   `route` TEXT NULL,
   `passenger_count` INT NOT NULL,
   `bus_count` INT NOT NULL DEFAULT 1,
+  `backup_units` TEXT NULL,
   `trip_purpose` VARCHAR(150) NULL,
   `notes` TEXT NULL,
   `validation_status` ENUM('BARU', 'MENUNGGU_PEMERIKSAAN', 'DISETUJUI', 'DITOLAK', 'MINTA_PERUBAHAN_JADWAL') NOT NULL DEFAULT 'BARU',

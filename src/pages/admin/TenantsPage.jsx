@@ -3,6 +3,7 @@ import {
   Building2,
   Bus,
   Calendar,
+  CalendarClock,
   CheckCircle2,
   Download,
   Eye,
@@ -11,6 +12,7 @@ import {
   MessageCircle,
   Navigation,
   Phone,
+  Plus,
   RefreshCw,
   Search,
   Trash2,
@@ -21,7 +23,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
-import { buildWhatsAppUrl, formatDateID, formatDateTimeID, formatRupiah } from '../../lib/format';
+import { buildWhatsAppUrl, calculateTotalDays, formatDateID, formatDateTimeID, formatRupiah } from '../../lib/format';
 import { PaymentStatusBadge } from '../../components/Badges';
 import BusSeatMap from '../../components/BusSeatMap';
 
@@ -37,10 +39,14 @@ export default function TenantsPage() {
   const [paymentStatus, setPaymentStatus] = useState('ALL');
   const [selected, setSelected] = useState(null);
   const [crewForm, setCrewForm] = useState({ driver_name: '', crew_name: '' });
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleForm, setScheduleForm] = useState({ start_date: '', end_date: '', reason: '' });
   const [swapOpen, setSwapOpen] = useState(false);
   const [swapCategoryId, setSwapCategoryId] = useState('');
   const [availableUnits, setAvailableUnits] = useState([]);
   const [swapUnitIds, setSwapUnitIds] = useState([]);
+  const [swapBackupUnits, setSwapBackupUnits] = useState([]);
+  const [newBackup, setNewBackup] = useState({ unit_name: '', plate_number: '', seat_capacity: '48', notes: '' });
   const [swapReason, setSwapReason] = useState('');
   const [soFile, setSoFile] = useState(null);
   const [soNotes, setSoNotes] = useState('');
@@ -81,6 +87,8 @@ export default function TenantsPage() {
       const data = await api.get(`/api/tenants/${id}`);
       setSelected(data);
       setCrewForm({ driver_name: data.driver_name || '', crew_name: data.crew_name || '' });
+      setScheduleOpen(false);
+      setScheduleForm({ start_date: data.start_date || '', end_date: data.end_date || '', reason: '' });
       setSwapOpen(false);
       const currentIds = data.assigned_units?.length
         ? data.assigned_units.map((u) => u.id)
@@ -88,6 +96,13 @@ export default function TenantsPage() {
         ? [data.fleet_unit_id]
         : [];
       setSwapUnitIds(currentIds);
+      setSwapBackupUnits(Array.isArray(data.backup_units) ? data.backup_units : []);
+      setNewBackup({
+        unit_name: '',
+        plate_number: '',
+        seat_capacity: String(data.category_capacity || 48),
+        notes: '',
+      });
       setSwapReason('');
       setSoFile(null);
       setSoNotes('');
@@ -102,9 +117,43 @@ export default function TenantsPage() {
     setAvailableUnits(units);
   }
 
+  function openScheduleEdit() {
+    if (!selected) return;
+    setSwapOpen(false);
+    setScheduleForm({
+      start_date: selected.start_date || '',
+      end_date: selected.end_date || '',
+      reason: '',
+    });
+    setScheduleOpen(true);
+  }
+
+  async function handleSaveSchedule(e) {
+    e.preventDefault();
+    if (!selected) return;
+    const totalDays = calculateTotalDays(scheduleForm.start_date, scheduleForm.end_date);
+    if (totalDays <= 0) {
+      setFeedback({ type: 'error', text: 'Tanggal selesai harus sama atau setelah tanggal mulai.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.put(`/api/tenants/${selected.id}/schedule`, scheduleForm);
+      setFeedback({ type: 'success', text: res.message });
+      setScheduleOpen(false);
+      await openDetail(selected.id);
+      await loadTenants();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function openSwapUnit() {
     if (!selected) return;
     try {
+      setScheduleOpen(false);
       setSwapCategoryId(String(selected.category_id));
       await loadSwapUnits(selected.id, selected.category_id);
       const currentIds = selected.assigned_units?.length
@@ -113,6 +162,13 @@ export default function TenantsPage() {
         ? [selected.fleet_unit_id]
         : [];
       setSwapUnitIds(currentIds);
+      setSwapBackupUnits(Array.isArray(selected.backup_units) ? selected.backup_units : []);
+      setNewBackup({
+        unit_name: '',
+        plate_number: '',
+        seat_capacity: String(selected.category_capacity || 48),
+        notes: '',
+      });
       setSwapReason('');
       setSwapOpen(true);
     } catch (err) {
@@ -120,9 +176,44 @@ export default function TenantsPage() {
     }
   }
 
+  function addSwapBackupUnit() {
+    const name = newBackup.unit_name.trim();
+    if (!name) {
+      setFeedback({ type: 'error', text: 'Nama unit backup/tambahan wajib diisi.' });
+      return;
+    }
+    const activeCat = catalog.find((c) => String(c.id) === String(swapCategoryId));
+    const cap = Number(newBackup.seat_capacity || activeCat?.seat_capacity || 48);
+    setSwapBackupUnits((prev) => [
+      ...prev,
+      {
+        id: `backup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        unit_name: name,
+        plate_number: newBackup.plate_number.trim().toUpperCase(),
+        seat_capacity: Number.isFinite(cap) && cap > 0 ? cap : 48,
+        notes: newBackup.notes.trim(),
+        is_backup: true,
+      },
+    ]);
+    setNewBackup({
+      unit_name: '',
+      plate_number: '',
+      seat_capacity: String(activeCat?.seat_capacity || selected?.category_capacity || 48),
+      notes: '',
+    });
+  }
+
+  function removeSwapBackupUnit(backupId) {
+    setSwapBackupUnits((prev) => prev.filter((u) => u.id !== backupId));
+  }
+
   async function handleSwapCategoryChange(newCatId) {
     setSwapCategoryId(newCatId);
     setSwapUnitIds([]);
+    const cat = catalog.find((c) => String(c.id) === String(newCatId));
+    if (cat?.seat_capacity) {
+      setNewBackup((prev) => ({ ...prev, seat_capacity: String(cat.seat_capacity) }));
+    }
     try {
       await loadSwapUnits(selected.id, newCatId);
     } catch (err) {
@@ -138,12 +229,16 @@ export default function TenantsPage() {
 
   async function handleSwapUnit(e) {
     e.preventDefault();
-    if (!swapUnitIds.length) return;
+    if (!swapUnitIds.length && !swapBackupUnits.length) {
+      setFeedback({ type: 'error', text: 'Pilih minimal 1 unit PO TAM atau tambahkan minimal 1 unit backup.' });
+      return;
+    }
     setBusy(true);
     try {
       const res = await api.put(`/api/tenants/${selected.id}/fleet-unit`, {
         category_id: Number(swapCategoryId),
         fleet_unit_ids: swapUnitIds,
+        backup_units: swapBackupUnits,
         reason: swapReason,
       });
       setFeedback({ type: 'success', text: res.message });
@@ -383,16 +478,19 @@ export default function TenantsPage() {
         const totalPaid = Number(selected.total_paid || 0);
         const paidPct = totalPrice > 0 ? Math.min(100, Math.round((totalPaid / totalPrice) * 100)) : 0;
         const perDay = selected.total_days > 0 ? totalPrice / selected.total_days : 0;
-        const assignedList = selected.assigned_units?.length
-          ? selected.assigned_units
-          : [
-              {
-                id: selected.fleet_unit_id,
-                unit_name: selected.unit_name || selected.unit_code || '-',
-                plate_number: selected.plate_number,
-                seat_capacity: selected.unit_capacity || selected.category_capacity || 48,
-              },
-            ];
+        const regularList = Array.isArray(selected.assigned_units) ? selected.assigned_units : [];
+        const backupList = Array.isArray(selected.backup_units) ? selected.backup_units : [];
+        const assignedList =
+          regularList.length > 0 || backupList.length > 0
+            ? [...regularList, ...backupList]
+            : [
+                {
+                  id: selected.fleet_unit_id,
+                  unit_name: selected.unit_name || selected.unit_code || '-',
+                  plate_number: selected.plate_number,
+                  seat_capacity: selected.unit_capacity || selected.category_capacity || 48,
+                },
+              ];
         const totalSeatsCapacity = assignedList.reduce((sum, u) => sum + Number(u.seat_capacity || 0), 0);
         const isToiletBus =
           Boolean(selected.has_toilet) ||
@@ -467,11 +565,29 @@ export default function TenantsPage() {
                         <MessageCircle className="h-3.5 w-3.5" />
                         WhatsApp Penyewa
                       </a>
-                      {hasPerm('can_approve_booking') && (
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => (scheduleOpen ? setScheduleOpen(false) : openScheduleEdit())}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                            scheduleOpen
+                              ? 'border-blue-600 bg-blue-50 text-blue-800'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
+                          }`}
+                        >
+                          <CalendarClock className="h-3.5 w-3.5" />
+                          {scheduleOpen ? 'Tutup Jadwal' : 'Ubah Jadwal'}
+                        </button>
+                      )}
+                      {canEdit && (
                         <button
                           type="button"
                           onClick={() => (swapOpen ? setSwapOpen(false) : openSwapUnit())}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                            swapOpen
+                              ? 'border-blue-600 bg-blue-50 text-blue-800'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
+                          }`}
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
                           {swapOpen ? 'Tutup Ganti Unit' : 'Ganti Unit'}
@@ -499,11 +615,21 @@ export default function TenantsPage() {
                         <div className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">
                           Unit Armada ({assignedList.length} Bus)
                         </div>
-                        <div className="font-extrabold text-slate-900">
-                          {assignedList.map((u) => u.unit_name).join(', ')}
+                        <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-slate-900">
+                          {assignedList.map((u, idx) => (
+                            <span key={u.id || idx} className="inline-flex items-center gap-1">
+                              <span>{u.unit_name}</span>
+                              {u.is_backup && (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 border border-amber-200">
+                                  Backup
+                                </span>
+                              )}
+                              {idx < assignedList.length - 1 && <span className="text-slate-400">,</span>}
+                            </span>
+                          ))}
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {assignedList.map((u) => u.plate_number).filter(Boolean).join(' • ')}
+                          {assignedList.map((u) => u.plate_number).filter(Boolean).join(' • ') || '-'}
                         </div>
                       </div>
                     </div>
@@ -539,7 +665,80 @@ export default function TenantsPage() {
                     </div>
                   </div>
 
-                  {/* Expandable Swap Fleet Unit Panel */}
+                  {/* Expandable Edit Schedule Panel (Admin & Marketing) */}
+                  {scheduleOpen && (
+                    <form onSubmit={handleSaveSchedule} className="rounded-2xl border border-blue-200 bg-blue-50/70 p-4 space-y-3 shadow-xs">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="font-bold text-blue-950 text-sm">Ubah Jadwal Penyewaan</div>
+                          <div className="text-[11px] text-slate-600">
+                            Otomatis mengecek bentrok jadwal pada seluruh unit PO TAM yang terpasang.
+                          </div>
+                        </div>
+                        <button type="button" onClick={() => setScheduleOpen(false)} className="text-slate-500 hover:text-slate-800">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">Tanggal Mulai *</label>
+                          <input
+                            type="date"
+                            required
+                            value={scheduleForm.start_date}
+                            onChange={(e) => {
+                              const nextStart = e.target.value;
+                              setScheduleForm((prev) => ({
+                                ...prev,
+                                start_date: nextStart,
+                                end_date: prev.end_date && prev.end_date < nextStart ? nextStart : prev.end_date,
+                              }));
+                            }}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">Tanggal Selesai *</label>
+                          <input
+                            type="date"
+                            required
+                            min={scheduleForm.start_date || undefined}
+                            value={scheduleForm.end_date}
+                            onChange={(e) => setScheduleForm((prev) => ({ ...prev, end_date: e.target.value }))}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                          />
+                        </div>
+                        <div className="flex flex-col justify-end">
+                          <div className="rounded-xl border border-blue-200 bg-white px-3 py-2 text-center">
+                            <span className="text-[10px] font-semibold text-slate-500 uppercase">Total Durasi</span>
+                            <div className="text-sm font-extrabold text-blue-700">
+                              {calculateTotalDays(scheduleForm.start_date, scheduleForm.end_date) > 0
+                                ? `${calculateTotalDays(scheduleForm.start_date, scheduleForm.end_date)} Hari`
+                                : '-'}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={scheduleForm.reason}
+                          onChange={(e) => setScheduleForm((prev) => ({ ...prev, reason: e.target.value }))}
+                          placeholder="Alasan perubahan jadwal (opsional)..."
+                          className="flex-1 min-w-[200px] rounded-xl border border-slate-200 bg-white px-3 py-2"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy || calculateTotalDays(scheduleForm.start_date, scheduleForm.end_date) <= 0}
+                          className="rounded-xl bg-blue-700 px-4 py-2 font-bold text-white shadow-sm hover:bg-blue-800 disabled:opacity-50"
+                        >
+                          {busy ? 'Menyimpan...' : 'Simpan Jadwal'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Expandable Swap Fleet Unit Panel (PO TAM + Temporary Backup Units) */}
                   {swapOpen && (
                     <form onSubmit={handleSwapUnit} className="rounded-2xl border border-blue-200 bg-blue-50/70 p-4 space-y-3 shadow-xs">
                       <div className="flex items-center justify-between">
@@ -611,6 +810,106 @@ export default function TenantsPage() {
                           );
                         })}
                       </div>
+                      {/* Backup / Temporary Additional Units (NOT saved to Data Armada) */}
+                      <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-amber-950">
+                              Unit Tambahan / Backup (Tidak Masuk Data Armada)
+                            </div>
+                            <div className="text-[10px] text-amber-800/90">
+                              Gunakan untuk armada cadangan / rekanan sementara — hanya tercatat di penyewaan ini.
+                            </div>
+                          </div>
+                          {swapBackupUnits.length > 0 && (
+                            <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                              {swapBackupUnits.length} Unit Backup
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid gap-2 sm:grid-cols-12">
+                          <input
+                            type="text"
+                            value={newBackup.unit_name}
+                            onChange={(e) => setNewBackup((prev) => ({ ...prev, unit_name: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addSwapBackupUnit();
+                              }
+                            }}
+                            placeholder="Nama unit backup * (mis. Bus Rekanan A)"
+                            className="sm:col-span-4 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={newBackup.plate_number}
+                            onChange={(e) => setNewBackup((prev) => ({ ...prev, plate_number: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addSwapBackupUnit();
+                              }
+                            }}
+                            placeholder="No. Polisi (opsional)"
+                            className="sm:col-span-3 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs uppercase"
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            value={newBackup.seat_capacity}
+                            onChange={(e) => setNewBackup((prev) => ({ ...prev, seat_capacity: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addSwapBackupUnit();
+                              }
+                            }}
+                            placeholder="Kursi"
+                            className="sm:col-span-2 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={addSwapBackupUnit}
+                            className="sm:col-span-3 inline-flex items-center justify-center gap-1 rounded-xl bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Tambah Backup
+                          </button>
+                        </div>
+
+                        {swapBackupUnits.length > 0 && (
+                          <div className="space-y-1.5">
+                            {swapBackupUnits.map((bu) => (
+                              <div
+                                key={bu.id}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-white px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5 font-bold text-slate-900">
+                                    <span>{bu.unit_name}</span>
+                                    {bu.plate_number && <span className="text-slate-500 font-normal">({bu.plate_number})</span>}
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                                      Backup
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">{bu.seat_capacity} Seat • Tidak masuk Data Armada</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => removeSwapBackupUnit(bu.id)}
+                                  className="rounded-lg p-1 text-rose-600 hover:bg-rose-50"
+                                  title="Hapus unit backup"
+                                >
+                                  <X className="h-4 w-4" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
@@ -621,10 +920,10 @@ export default function TenantsPage() {
                         />
                         <button
                           type="submit"
-                          disabled={busy || swapUnitIds.length === 0}
+                          disabled={busy || (swapUnitIds.length === 0 && swapBackupUnits.length === 0)}
                           className="rounded-xl bg-blue-700 px-4 py-2 font-bold text-white shadow-sm hover:bg-blue-800 disabled:opacity-50"
                         >
-                          Simpan Armada ({swapUnitIds.length} Unit)
+                          Simpan Armada ({swapUnitIds.length + swapBackupUnits.length} Unit)
                         </button>
                       </div>
                     </form>
