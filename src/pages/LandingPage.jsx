@@ -1142,10 +1142,10 @@ export default function LandingPage() {
           onClick={() => setCatalogModal(null)}
         >
           <div
-            className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="sticky top-0 z-10 flex items-center justify-between bg-[#0B1120] px-6 py-4 text-white">
+            <div className="shrink-0 flex items-center justify-between bg-[#0B1120] px-6 py-4 text-white">
               <div>
                 <div className="text-xs font-semibold text-sky-400">Galeri Foto, Interior & Konfigurasi Seat</div>
                 <div className="text-lg font-bold">{catalogModal.category.name}</div>
@@ -1159,7 +1159,7 @@ export default function LandingPage() {
               </button>
             </div>
 
-            <div className="p-5 sm:p-6">
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6">
               <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px] items-start">
                 {/* Left: Bus & Interior Photo Gallery + Specs */}
                 <div className="min-w-0 space-y-4">
@@ -1324,31 +1324,31 @@ export default function LandingPage() {
                   />
                 </div>
               </div>
+            </div>
 
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-5">
-                <p className="text-xs text-slate-500">
-                  Penentuan unit aktual dilakukan oleh tim operasional PO TAM sesuai jadwal keberangkatan Anda.
-                </p>
-                <div className="flex gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setCatalogModal(null)}
-                    className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    Tutup
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const catId = catalogModal.category.id;
-                      setCatalogModal(null);
-                      handleSelectCategory(catId);
-                    }}
-                    className="rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:brightness-110"
-                  >
-                    Booking Kategori Ini
-                  </button>
-                </div>
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/80 px-5 py-4 sm:px-6">
+              <p className="text-xs text-slate-500">
+                Penentuan unit aktual dilakukan oleh tim operasional PO TAM sesuai jadwal keberangkatan Anda.
+              </p>
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setCatalogModal(null)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const catId = catalogModal.category.id;
+                    setCatalogModal(null);
+                    handleSelectCategory(catId);
+                  }}
+                  className="rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:brightness-110"
+                >
+                  Booking Kategori Ini
+                </button>
               </div>
             </div>
           </div>
@@ -1437,10 +1437,10 @@ export default function LandingPage() {
           onClick={() => setTrackOpen(false)}
         >
           <div
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between bg-gradient-to-r from-[#0B1120] via-[#0F172A] to-blue-950 px-6 py-4 text-white">
+            <div className="shrink-0 flex items-center justify-between bg-gradient-to-r from-[#0B1120] via-[#0F172A] to-blue-950 px-6 py-4 text-white">
               <div>
                 <div className="text-xs font-semibold text-sky-400">Lacak Pemesanan Online</div>
                 <h3 className="text-lg font-extrabold">Cek Status Booking PO TAM</h3>
@@ -1454,7 +1454,7 @@ export default function LandingPage() {
               </button>
             </div>
 
-            <div className="p-6 space-y-5">
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
               <form onSubmit={handleTrackSubmit} className="flex gap-2">
                 <input
                   type="text"
