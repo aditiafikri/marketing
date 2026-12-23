@@ -20,7 +20,25 @@ router.get('/catalog', async (_req, res) => {
       if (r.gallery_photos) {
         try {
           const arr = typeof r.gallery_photos === 'string' ? JSON.parse(r.gallery_photos) : r.gallery_photos;
-          if (Array.isArray(arr)) gallery = arr;
+          if (Array.isArray(arr)) {
+            gallery = arr
+              .map((item) => {
+                if (typeof item === 'string') return { url: item, label: 'Foto Interior', category: 'interior' };
+                if (!item?.url) return null;
+                const category =
+                  item.category === 'exterior' || item.category === 'interior'
+                    ? item.category
+                    : /eksterior|exterior/i.test(item.label || '')
+                    ? 'exterior'
+                    : 'interior';
+                return {
+                  url: item.url,
+                  label: item.label || (category === 'exterior' ? 'Eksterior Bus' : 'Interior Kabin'),
+                  category,
+                };
+              })
+              .filter(Boolean);
+          }
         } catch {
           gallery = [];
         }

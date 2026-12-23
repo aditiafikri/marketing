@@ -8,14 +8,35 @@ const router = express.Router();
 
 const uploadCatalogFields = uploadCatalog.fields([
   { name: 'photo', maxCount: 1 },
-  { name: 'gallery_files', maxCount: 8 },
+  { name: 'exterior_files', maxCount: 15 },
+  { name: 'interior_files', maxCount: 15 },
+  { name: 'gallery_files', maxCount: 15 },
 ]);
 
-function parseGallery(raw) {
+function inferCategory(item) {
+  if (item?.category === 'exterior' || item?.category === 'interior') return item.category;
+  return /eksterior|exterior/i.test(item?.label || '') ? 'exterior' : 'interior';
+}
+
+function normalizeGallery(raw) {
   if (!raw) return [];
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => {
+        if (typeof item === 'string') {
+          return { url: item, label: 'Foto Interior', category: 'interior' };
+        }
+        if (!item?.url) return null;
+        const category = inferCategory(item);
+        return {
+          url: item.url,
+          label: item.label || (category === 'exterior' ? 'Eksterior Bus' : 'Interior Kabin'),
+          category,
+        };
+      })
+      .filter(Boolean);
   } catch {
     return [];
   }
@@ -29,7 +50,7 @@ router.get('/', authenticate, async (_req, res) => {
        FROM catalog_categories cc
        ORDER BY cc.sort_order ASC, cc.id ASC`
     );
-    res.json(rows.map((r) => ({ ...r, gallery_photos: parseGallery(r.gallery_photos) })));
+    res.json(rows.map((r) => ({ ...r, gallery_photos: normalizeGallery(r.gallery_photos) })));
   } catch (err) {
     res.status(500).json({ message: 'Gagal memuat data katalog.' });
   }
@@ -44,15 +65,35 @@ router.post('/', authenticate, requirePermission('catalog'), uploadCatalogFields
     const toiletFlag = has_toilet === '1' || has_toilet === true || has_toilet === 'true' ? 1 : 0;
     const toiletLabel = toiletFlag ? 'Toilet' : 'Non Toilet';
     const mainFile = req.files?.photo?.[0] || null;
+    const exteriorFiles = req.files?.exterior_files || [];
+    const interiorFiles = req.files?.interior_files || [];
     const galleryFiles = req.files?.gallery_files || [];
-    const photoUrl = mainFile ? `/uploads/catalog/${mainFile.filename}` : '/images/big-bus.jpg';
+
+    const mappedExterior = exteriorFiles.map((f) => ({
+      url: `/uploads/catalog/${f.filename}`,
+      label: 'Eksterior Bus',
+      category: 'exterior',
+    }));
+    const mappedInterior = interiorFiles.map((f) => ({
+      url: `/uploads/catalog/${f.filename}`,
+      label: 'Interior Kabin',
+      category: 'interior',
+    }));
+    const mappedLegacy = galleryFiles.map((f) => ({
+      url: `/uploads/catalog/${f.filename}`,
+      label: f.originalname.replace(/\.[^.]+$/, ''),
+      category: 'interior',
+    }));
+
+    const photoUrl = mainFile
+      ? `/uploads/catalog/${mainFile.filename}`
+      : mappedExterior[0]?.url || '/images/big-bus.jpg';
 
     const gallery = [
-      ...parseGallery(existing_gallery),
-      ...galleryFiles.map((f) => ({
-        url: `/uploads/catalog/${f.filename}`,
-        label: f.originalname.replace(/\.[^.]+$/, ''),
-      })),
+      ...normalizeGallery(existing_gallery),
+      ...mappedExterior,
+      ...mappedInterior,
+      ...mappedLegacy,
     ];
 
     const [result] = await pool.query(
@@ -98,17 +139,35 @@ router.put('/:id', authenticate, requirePermission('catalog'), uploadCatalogFiel
     const toiletFlag = has_toilet === '1' || has_toilet === true || has_toilet === 'true' ? 1 : 0;
     const toiletLabel = toiletFlag ? 'Toilet' : 'Non Toilet';
     const mainFile = req.files?.photo?.[0] || null;
+    const exteriorFiles = req.files?.exterior_files || [];
+    const interiorFiles = req.files?.interior_files || [];
     const galleryFiles = req.files?.gallery_files || [];
+
+    const mappedExterior = exteriorFiles.map((f) => ({
+      url: `/uploads/catalog/${f.filename}`,
+      label: 'Eksterior Bus',
+      category: 'exterior',
+    }));
+    const mappedInterior = interiorFiles.map((f) => ({
+      url: `/uploads/catalog/${f.filename}`,
+      label: 'Interior Kabin',
+      category: 'interior',
+    }));
+    const mappedLegacy = galleryFiles.map((f) => ({
+      url: `/uploads/catalog/${f.filename}`,
+      label: f.originalname.replace(/\.[^.]+$/, ''),
+      category: 'interior',
+    }));
+
     const photoUrl = mainFile ? `/uploads/catalog/${mainFile.filename}` : existing.photo_url;
     const activeFlag = is_active === undefined ? existing.is_active : (is_active === '0' || is_active === false ? 0 : 1);
 
-    const baseGallery = existing_gallery !== undefined ? parseGallery(existing_gallery) : parseGallery(existing.gallery_photos);
+    const baseGallery = existing_gallery !== undefined ? normalizeGallery(existing_gallery) : normalizeGallery(existing.gallery_photos);
     const nextGallery = [
       ...baseGallery,
-      ...galleryFiles.map((f) => ({
-        url: `/uploads/catalog/${f.filename}`,
-        label: f.originalname.replace(/\.[^.]+$/, ''),
-      })),
+      ...mappedExterior,
+      ...mappedInterior,
+      ...mappedLegacy,
     ];
 
     await pool.query(

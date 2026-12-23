@@ -64,6 +64,7 @@ export default function LandingPage() {
   // Catalog detail modal state (photos, interior gallery & seat configuration)
   const [catalogModal, setCatalogModal] = useState(null);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [photoFilter, setPhotoFilter] = useState('ALL');
 
   const [form, setForm] = useState(INITIAL_FORM);
   const [proofFile, setProofFile] = useState(null);
@@ -179,32 +180,59 @@ export default function LandingPage() {
   function buildCatalogPhotos(item) {
     const isMedium = Number(item.seat_capacity || 48) < 40 || /medium/i.test(item.name || '');
     const mainUrl = item.photo_url || (isMedium ? '/images/medium-bus.jpg' : '/images/big-bus.jpg');
-    const photos = [{ url: mainUrl, label: 'Eksterior Bus' }];
-
     const customGallery = Array.isArray(item.gallery_photos) ? item.gallery_photos : [];
+
+    const exteriorPhotos = [{ url: mainUrl, label: 'Eksterior Bus', category: 'exterior' }];
+    const interiorPhotos = [];
+
     for (const g of customGallery) {
       const url = typeof g === 'string' ? g : g?.url;
-      if (url && !photos.some((p) => p.url === url)) {
-        photos.push({
-          url,
-          label: (typeof g === 'object' && g?.label) || 'Foto Bus / Interior',
-        });
+      if (!url) continue;
+      const rawLabel = typeof g === 'object' ? g?.label || '' : '';
+      const cat =
+        typeof g === 'object' && (g?.category === 'exterior' || g?.category === 'interior')
+          ? g.category
+          : /eksterior|exterior/i.test(rawLabel)
+          ? 'exterior'
+          : 'interior';
+
+      if (cat === 'exterior') {
+        if (!exteriorPhotos.some((p) => p.url === url)) {
+          exteriorPhotos.push({ url, label: rawLabel || 'Eksterior Bus', category: 'exterior' });
+        }
+      } else {
+        if (!interiorPhotos.some((p) => p.url === url)) {
+          interiorPhotos.push({ url, label: rawLabel || 'Interior Kabin', category: 'interior' });
+        }
       }
     }
 
-    // Add default interior cabin photo if admin hasn't uploaded extra gallery photos yet
-    if (photos.length === 1) {
-      photos.push({
-        url: isMedium ? '/images/interior-medium-bus.jpg' : '/images/interior-big-bus.jpg',
-        label: 'Interior Kabin & Kursi',
+    // Number generic exterior labels if there are multiple exterior photos
+    if (exteriorPhotos.length > 1) {
+      exteriorPhotos.forEach((p, idx) => {
+        if (p.label === 'Eksterior Bus') p.label = `Eksterior ${idx + 1}`;
       });
     }
 
-    return photos;
+    // Fallback default interior photo if admin hasn't uploaded any interior photos yet
+    if (interiorPhotos.length === 0) {
+      interiorPhotos.push({
+        url: isMedium ? '/images/interior-medium-bus.jpg' : '/images/interior-big-bus.jpg',
+        label: 'Interior Kabin & Kursi',
+        category: 'interior',
+      });
+    } else if (interiorPhotos.length > 1) {
+      interiorPhotos.forEach((p, idx) => {
+        if (p.label === 'Interior Kabin') p.label = `Interior ${idx + 1}`;
+      });
+    }
+
+    return [...exteriorPhotos, ...interiorPhotos];
   }
 
   function openCatalogDetail(item) {
     const photos = buildCatalogPhotos(item);
+    setPhotoFilter('ALL');
     setActivePhotoIdx(0);
     setCatalogModal({ category: item, photos });
   }
@@ -1137,10 +1165,45 @@ export default function LandingPage() {
                 <div className="space-y-4">
                   {/* Main Photo Viewer */}
                   {(() => {
-                    const photos = catalogModal.photos || [];
-                    const current = photos[activePhotoIdx] || photos[0];
+                    const allPhotos = catalogModal.photos || [];
+                    const exteriorCount = allPhotos.filter((p) => p.category === 'exterior').length;
+                    const interiorCount = allPhotos.filter((p) => p.category === 'interior').length;
+                    const photos =
+                      photoFilter === 'ALL'
+                        ? allPhotos
+                        : allPhotos.filter((p) => p.category === photoFilter);
+                    const safeIdx = Math.min(activePhotoIdx, Math.max(0, photos.length - 1));
+                    const current = photos[safeIdx] || allPhotos[0];
+
                     return (
                       <>
+                        {/* Category Filter Tabs */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {[
+                            { key: 'ALL', label: `Semua (${allPhotos.length})` },
+                            { key: 'exterior', label: `Eksterior (${exteriorCount})` },
+                            { key: 'interior', label: `Interior (${interiorCount})` },
+                          ].map((tab) => (
+                            <button
+                              key={tab.key}
+                              type="button"
+                              onClick={() => {
+                                setPhotoFilter(tab.key);
+                                setActivePhotoIdx(0);
+                              }}
+                              className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                                photoFilter === tab.key
+                                  ? tab.key === 'interior'
+                                    ? 'bg-sky-600 text-white shadow-sm'
+                                    : 'bg-blue-700 text-white shadow-sm'
+                                  : 'border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
                         <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 aspect-[16/10]">
                           {current && (
                             <img
@@ -1149,13 +1212,24 @@ export default function LandingPage() {
                               className="h-full w-full object-cover"
                             />
                           )}
-                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent px-4 py-3 flex items-center justify-between">
-                            <span className="rounded-lg bg-white/95 px-2.5 py-1 text-xs font-bold text-slate-900 shadow-xs">
-                              {current?.label || 'Foto Bus'}
-                            </span>
+                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent px-4 py-3 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`rounded-lg px-2 py-1 text-[10px] font-extrabold uppercase tracking-wide ${
+                                  current?.category === 'interior'
+                                    ? 'bg-sky-500 text-white'
+                                    : 'bg-blue-600 text-white'
+                                }`}
+                              >
+                                {current?.category === 'interior' ? 'Interior' : 'Eksterior'}
+                              </span>
+                              <span className="rounded-lg bg-white/95 px-2.5 py-1 text-xs font-bold text-slate-900 shadow-xs">
+                                {current?.label || 'Foto Bus'}
+                              </span>
+                            </div>
                             {photos.length > 1 && (
                               <span className="rounded-lg bg-slate-900/75 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-sm tabular-nums">
-                                {activePhotoIdx + 1} / {photos.length}
+                                {safeIdx + 1} / {photos.length}
                               </span>
                             )}
                           </div>
@@ -1164,7 +1238,7 @@ export default function LandingPage() {
                             <>
                               <button
                                 type="button"
-                                onClick={() => setActivePhotoIdx((prev) => (prev - 1 + photos.length) % photos.length)}
+                                onClick={() => setActivePhotoIdx((prev) => (Math.min(prev, photos.length - 1) - 1 + photos.length) % photos.length)}
                                 className="absolute top-1/2 left-3 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-950/65 text-white backdrop-blur-sm transition hover:bg-blue-600"
                                 aria-label="Foto sebelumnya"
                               >
@@ -1172,7 +1246,7 @@ export default function LandingPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setActivePhotoIdx((prev) => (prev + 1) % photos.length)}
+                                onClick={() => setActivePhotoIdx((prev) => (Math.min(prev, photos.length - 1) + 1) % photos.length)}
                                 className="absolute top-1/2 right-3 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full bg-slate-950/65 text-white backdrop-blur-sm transition hover:bg-blue-600"
                                 aria-label="Foto berikutnya"
                               >
@@ -1191,8 +1265,10 @@ export default function LandingPage() {
                                 type="button"
                                 onClick={() => setActivePhotoIdx(idx)}
                                 className={`group relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border-2 transition ${
-                                  activePhotoIdx === idx
-                                    ? 'border-blue-600 ring-2 ring-blue-500/30'
+                                  safeIdx === idx
+                                    ? p.category === 'interior'
+                                      ? 'border-sky-600 ring-2 ring-sky-500/30'
+                                      : 'border-blue-600 ring-2 ring-blue-500/30'
                                     : 'border-slate-200 opacity-75 hover:opacity-100'
                                 }`}
                               >

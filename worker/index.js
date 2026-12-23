@@ -33,14 +33,38 @@ function isUniqueError(err) {
   return msg.includes('UNIQUE constraint failed') || msg.includes('SQLITE_CONSTRAINT_UNIQUE');
 }
 
+function inferGalleryCategory(item) {
+  if (item?.category === 'exterior' || item?.category === 'interior') return item.category;
+  return /eksterior|exterior/i.test(item?.label || '') ? 'exterior' : 'interior';
+}
+
 function parseGallery(raw) {
   if (!raw) return [];
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => {
+        if (typeof item === 'string') {
+          return { url: item, label: 'Foto Interior', category: 'interior' };
+        }
+        if (!item?.url) return null;
+        const category = inferGalleryCategory(item);
+        return {
+          url: item.url,
+          label: item.label || (category === 'exterior' ? 'Eksterior Bus' : 'Interior Kabin'),
+          category,
+        };
+      })
+      .filter(Boolean);
   } catch {
     return [];
   }
+}
+
+function toFileArray(val) {
+  if (!val) return [];
+  return Array.isArray(val) ? val : [val];
 }
 
 let galleryColChecked = false;
@@ -1755,11 +1779,9 @@ app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) =
     const is_active = body.is_active ?? '1';
     const sort_order = body.sort_order ?? '0';
     const photo = Array.isArray(body.photo) ? body.photo[0] : body.photo;
-    const rawGalleryFiles = body.gallery_files
-      ? Array.isArray(body.gallery_files)
-        ? body.gallery_files
-        : [body.gallery_files]
-      : [];
+    const rawExteriorFiles = toFileArray(body.exterior_files);
+    const rawInteriorFiles = toFileArray(body.interior_files);
+    const rawGalleryFiles = toFileArray(body.gallery_files);
 
     if (!name.trim() || !seat_capacity) {
       return c.json({ message: 'Nama kategori dan kapasitas kursi wajib diisi.' }, 400);
@@ -1769,21 +1791,52 @@ app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) =
     const user = c.get('user');
     const toiletFlag = has_toilet === '1' || has_toilet === true || has_toilet === 'true' ? 1 : 0;
     const toiletLabel = toiletFlag ? 'Toilet' : 'Non Toilet';
-    let photoUrl = '/images/big-bus.jpg';
+    let photoUrl = '';
     if (photo && typeof photo !== 'string' && photo.size > 0) {
       const saved = await saveUploadedFile(db, photo, 'catalog', IMAGE_MIMES);
       if (saved) photoUrl = saved.filePath;
     }
 
-    const gallery = [...parseGallery(body.existing_gallery)];
+    const uploadedExterior = [];
+    for (const ef of rawExteriorFiles) {
+      if (ef && typeof ef !== 'string' && ef.size > 0) {
+        const saved = await saveUploadedFile(db, ef, 'catalog', IMAGE_MIMES);
+        if (saved) {
+          uploadedExterior.push({ url: saved.filePath, label: 'Eksterior Bus', category: 'exterior' });
+        }
+      }
+    }
+
+    const uploadedInterior = [];
+    for (const inf of rawInteriorFiles) {
+      if (inf && typeof inf !== 'string' && inf.size > 0) {
+        const saved = await saveUploadedFile(db, inf, 'catalog', IMAGE_MIMES);
+        if (saved) {
+          uploadedInterior.push({ url: saved.filePath, label: 'Interior Kabin', category: 'interior' });
+        }
+      }
+    }
+
+    const uploadedLegacy = [];
     for (const gf of rawGalleryFiles) {
       if (gf && typeof gf !== 'string' && gf.size > 0) {
         const saved = await saveUploadedFile(db, gf, 'catalog', IMAGE_MIMES);
         if (saved) {
-          gallery.push({ url: saved.filePath, label: saved.fileName.replace(/\.[^.]+$/, '') });
+          uploadedLegacy.push({ url: saved.filePath, label: saved.fileName.replace(/\.[^.]+$/, ''), category: 'interior' });
         }
       }
     }
+
+    if (!photoUrl) {
+      photoUrl = uploadedExterior[0]?.url || '/images/big-bus.jpg';
+    }
+
+    const gallery = [
+      ...parseGallery(body.existing_gallery),
+      ...uploadedExterior,
+      ...uploadedInterior,
+      ...uploadedLegacy,
+    ];
 
     const res = await db
       .prepare(
@@ -1848,21 +1901,35 @@ app.put('/api/catalog/:id', authenticate, requirePermission('catalog'), async (c
       if (saved) photoUrl = saved.filePath;
     }
 
-    const rawGalleryFiles = body.gallery_files
-      ? Array.isArray(body.gallery_files)
-        ? body.gallery_files
-        : [body.gallery_files]
-      : [];
+    const rawExteriorFiles = toFileArray(body.exterior_files);
+    const rawInteriorFiles = toFileArray(body.interior_files);
+    const rawGalleryFiles = toFileArray(body.gallery_files);
     const nextGallery =
       body.existing_gallery !== undefined
         ? [...parseGallery(body.existing_gallery)]
         : [...parseGallery(existing.gallery_photos)];
 
+    for (const ef of rawExteriorFiles) {
+      if (ef && typeof ef !== 'string' && ef.size > 0) {
+        const saved = await saveUploadedFile(db, ef, 'catalog', IMAGE_MIMES);
+        if (saved) {
+          nextGallery.push({ url: saved.filePath, label: 'Eksterior Bus', category: 'exterior' });
+        }
+      }
+    }
+    for (const inf of rawInteriorFiles) {
+      if (inf && typeof inf !== 'string' && inf.size > 0) {
+        const saved = await saveUploadedFile(db, inf, 'catalog', IMAGE_MIMES);
+        if (saved) {
+          nextGallery.push({ url: saved.filePath, label: 'Interior Kabin', category: 'interior' });
+        }
+      }
+    }
     for (const gf of rawGalleryFiles) {
       if (gf && typeof gf !== 'string' && gf.size > 0) {
         const saved = await saveUploadedFile(db, gf, 'catalog', IMAGE_MIMES);
         if (saved) {
-          nextGallery.push({ url: saved.filePath, label: saved.fileName.replace(/\.[^.]+$/, '') });
+          nextGallery.push({ url: saved.filePath, label: saved.fileName.replace(/\.[^.]+$/, ''), category: 'interior' });
         }
       }
     }
