@@ -4,8 +4,6 @@ import {
   Bell,
   Bus,
   CalendarDays,
-  ChevronLeft,
-  ChevronRight,
   CreditCard,
   FileBarChart2,
   FileCheck2,
@@ -57,7 +55,6 @@ export default function AdminLayout() {
   const { user, logout, hasPerm, isReadOnly } = useAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState({
     count: 0,
@@ -104,17 +101,16 @@ export default function AdminLayout() {
         />
       )}
 
-      {/* Left Sidebar (Deep Royal Navy Blue, Collapsible, Grouped Sections + Bottom User Card) */}
+      {/* Left Sidebar (Deep Royal Navy Blue, Fixed Pinned on Desktop) */}
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-50 flex flex-col bg-gradient-to-b from-[#0B1B46] via-[#0F2459] to-[#0B1739] text-blue-100 shadow-xl transition-all duration-200 lg:static lg:translate-x-0 ${
+        className={`no-print fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col bg-gradient-to-b from-[#0B1B46] via-[#0F2459] to-[#0B1739] text-blue-100 shadow-xl transition-transform duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        } ${collapsed ? 'w-[76px]' : 'w-64'}`}
+        }`}
       >
         {/* Brand Header */}
         <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-4">
           <TamLogo
             light
-            compact={collapsed}
             title="PT Tunas Antarnusa Muda"
             subtitle={user?.full_name || 'Pengguna'}
           />
@@ -134,11 +130,9 @@ export default function AdminLayout() {
             if (visible.length === 0) return null;
             return (
               <div key={group.title}>
-                {!collapsed && (
-                  <div className="mb-1.5 px-3 text-[10px] font-bold tracking-[0.16em] text-blue-300/60 uppercase">
-                    {group.title}
-                  </div>
-                )}
+                <div className="mb-1.5 px-3 text-[10px] font-bold tracking-[0.16em] text-blue-300/60 uppercase">
+                  {group.title}
+                </div>
                 <div className="space-y-1">
                   {visible.map((item) => {
                     const Icon = item.icon;
@@ -153,12 +147,9 @@ export default function AdminLayout() {
                       <NavLink
                         key={item.to}
                         to={item.to}
-                        title={collapsed ? item.label : undefined}
                         onClick={() => setSidebarOpen(false)}
                         className={({ isActive }) =>
-                          `group flex items-center ${
-                            collapsed ? 'justify-center px-2' : 'justify-between px-3.5'
-                          } gap-2 rounded-xl py-2.5 text-xs font-semibold transition-all ${
+                          `group flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-all ${
                             isActive
                               ? 'bg-gradient-to-r from-sky-400 to-blue-500 text-slate-950 font-bold shadow-md shadow-sky-500/25'
                               : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
@@ -173,9 +164,9 @@ export default function AdminLayout() {
                                   isActive ? 'text-slate-950' : 'text-sky-300/80 group-hover:text-sky-300'
                                 }`}
                               />
-                              {!collapsed && <span className="truncate">{item.label}</span>}
+                              <span className="truncate">{item.label}</span>
                             </span>
-                            {!collapsed && badgeCount > 0 && (
+                            {badgeCount > 0 && (
                               <span
                                 className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-extrabold ${
                                   isActive
@@ -197,36 +188,20 @@ export default function AdminLayout() {
           })}
         </nav>
 
-        {/* Bottom User Card + Logout + Collapse Toggle (matching reference) */}
+        {/* Bottom User Card + Logout */}
         <div className="border-t border-white/10 p-3 space-y-2">
-          {!collapsed && (
-            <div className="rounded-xl bg-white/10 px-3 py-2.5 backdrop-blur-xs">
-              <div className="text-xs font-bold text-white truncate">{user?.full_name}</div>
-              <div className="text-[10px] font-semibold text-sky-300 truncate">{user?.role_label}</div>
-            </div>
-          )}
+          <div className="rounded-xl bg-white/10 px-3 py-2.5 backdrop-blur-xs">
+            <div className="text-xs font-bold text-white truncate">{user?.full_name}</div>
+            <div className="text-[10px] font-semibold text-sky-300 truncate">{user?.role_label}</div>
+          </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            title={collapsed ? 'Logout' : undefined}
-            className={`flex w-full items-center ${
-              collapsed ? 'justify-center' : ''
-            } gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200`}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/15 hover:text-rose-200"
           >
             <LogOut className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>Logout</span>}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCollapsed(!collapsed)}
-            className={`hidden w-full items-center ${
-              collapsed ? 'justify-center' : ''
-            } gap-2.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] font-semibold text-blue-200 transition hover:bg-white/10 hover:text-white lg:flex`}
-          >
-            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-            {!collapsed && <span>Ciutkan Menu</span>}
+            <span>Logout</span>
           </button>
         </div>
       </aside>

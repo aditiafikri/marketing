@@ -2471,6 +2471,7 @@ app.get('/api/calendar', authenticate, requirePermission('calendar'), async (c) 
     const categoryId = c.req.query('categoryId');
     const unitId = c.req.query('unitId');
     const db = c.env.DB;
+    await ensureBackupUnitsColumn(db);
 
     const unitWhere = [];
     const unitParams = [];
@@ -2485,11 +2486,11 @@ app.get('/api/calendar', authenticate, requirePermission('calendar'), async (c) 
 
     const { results: units } = await db
       .prepare(
-        `SELECT fu.*, cc.name AS category_name
+        `SELECT fu.*, cc.name AS category_name, cc.sort_order AS category_sort_order
          FROM fleet_units fu
          JOIN catalog_categories cc ON cc.id = fu.category_id
          ${unitWhere.length ? 'WHERE ' + unitWhere.join(' AND ') : ''}
-         ORDER BY fu.unit_code ASC`
+         ORDER BY cc.sort_order ASC, fu.unit_name ASC`
       )
       .bind(...unitParams)
       .all();
@@ -2505,8 +2506,10 @@ app.get('/api/calendar', authenticate, requirePermission('calendar'), async (c) 
       .prepare(
         `SELECT
           fs.*,
-          b.booking_number, b.so_number, b.destination, b.pickup_point, b.total_days, b.passenger_count,
+          b.booking_number, b.so_number, b.destination, b.pickup_point, b.route, b.total_days, b.passenger_count,
           b.payment_status, b.driver_name, b.crew_name,
+          b.total_rental_price, b.total_paid, b.remaining_amount,
+          COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.booking_id = b.id AND p.payment_type = 'DP'), 0) AS total_dp,
           c.full_name AS customer_name, c.whatsapp_number,
           fu.unit_code, fu.unit_name, fu.plate_number,
           cc.name AS category_name
@@ -2520,6 +2523,70 @@ app.get('/api/calendar', authenticate, requirePermission('calendar'), async (c) 
       )
       .bind(...schedParams)
       .all();
+
+    const backupWhere = ["b.validation_status = 'DISETUJUI'", 'b.backup_units IS NOT NULL', "b.backup_units <> ''"];
+    const backupParams = [];
+    if (startDate && endDate) {
+      backupWhere.push('b.start_date <= ? AND b.end_date >= ?');
+      backupParams.push(endDate, startDate);
+    }
+    if (categoryId && categoryId !== 'ALL') {
+      backupWhere.push('b.category_id = ?');
+      backupParams.push(Number(categoryId));
+    }
+
+    const { results: backupRows } = await db
+      .prepare(
+        `SELECT
+          b.id, b.booking_number, b.so_number, b.start_date, b.end_date, b.destination, b.pickup_point, b.route,
+          b.total_days, b.passenger_count, b.payment_status, b.driver_name, b.crew_name,
+          b.total_rental_price, b.total_paid, b.remaining_amount, b.backup_units,
+          COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.booking_id = b.id AND p.payment_type = 'DP'), 0) AS total_dp,
+          c.full_name AS customer_name, c.whatsapp_number,
+          cc.name AS category_name
+         FROM bookings b
+         JOIN customers c ON c.id = b.customer_id
+         JOIN catalog_categories cc ON cc.id = b.category_id
+         WHERE ${backupWhere.join(' AND ')}
+         ORDER BY b.start_date ASC`
+      )
+      .bind(...backupParams)
+      .all();
+
+    const backupSchedules = [];
+    for (const b of backupRows) {
+      const arr = normalizeBackupUnits(b.backup_units, 48);
+      arr.forEach((u, idx) => {
+        backupSchedules.push({
+          id: `backup-${b.id}-${idx}`,
+          booking_id: b.id,
+          backup_key: u.unit_name.toUpperCase(),
+          unit_name: u.unit_name,
+          plate_number: u.plate_number || '',
+          seat_capacity: u.seat_capacity || 48,
+          is_backup: true,
+          start_date: b.start_date,
+          end_date: b.end_date,
+          booking_number: b.booking_number,
+          so_number: b.so_number,
+          destination: b.destination,
+          pickup_point: b.pickup_point,
+          route: b.route,
+          total_days: b.total_days,
+          passenger_count: b.passenger_count,
+          payment_status: b.payment_status,
+          driver_name: b.driver_name,
+          crew_name: b.crew_name,
+          total_rental_price: b.total_rental_price,
+          total_paid: b.total_paid,
+          remaining_amount: b.remaining_amount,
+          total_dp: b.total_dp,
+          customer_name: b.customer_name,
+          whatsapp_number: b.whatsapp_number,
+          category_name: b.category_name,
+        });
+      });
+    }
 
     const pendingWhere = ["b.validation_status IN ('BARU', 'MENUNGGU_PEMERIKSAAN', 'MINTA_PERUBAHAN_JADWAL')"];
     const pendingParams = [];
@@ -2544,7 +2611,7 @@ app.get('/api/calendar', authenticate, requirePermission('calendar'), async (c) 
       .bind(...pendingParams)
       .all();
 
-    return c.json({ units, schedules, pendingBookings });
+    return c.json({ units, schedules, backupSchedules, pendingBookings });
   } catch (err) {
     console.error('[Calendar Error]', err);
     return c.json({ message: 'Gagal memuat kalender armada.' }, 500);

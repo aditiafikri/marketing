@@ -2,30 +2,29 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Bus,
-  Calendar as CalendarIcon,
   CalendarDays,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
   Filter,
-  List,
   MessageCircle,
   Navigation,
   SearchCheck,
-  Wrench,
+  Table2,
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
-import { buildWhatsAppUrl, formatDateID } from '../../lib/format';
-import { FleetStatusBadge, PaymentStatusBadge } from '../../components/Badges';
+import { buildWhatsAppUrl, formatDateID, formatRupiah } from '../../lib/format';
+import { PaymentStatusBadge } from '../../components/Badges';
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const DAYS_SHORT = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+const DAYS_FULL = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
 function toYMD(date) {
   const y = date.getFullYear();
@@ -34,21 +33,35 @@ function toYMD(date) {
   return `${y}-${m}-${d}`;
 }
 
+function getGroupHeaderStyle(groupName, isBackup) {
+  if (isBackup) return 'bg-rose-200 text-rose-950 border-rose-300';
+  if (/medium/i.test(groupName)) return 'bg-sky-200 text-slate-950 border-sky-300';
+  if (/40/i.test(groupName) || /toilet/i.test(groupName)) return 'bg-indigo-200 text-indigo-950 border-indigo-300';
+  return 'bg-emerald-200 text-emerald-950 border-emerald-300';
+}
+
+function getCellTone(paymentStatus) {
+  if (paymentStatus === 'LUNAS') return 'bg-sky-200/95 hover:bg-sky-300 text-slate-950';
+  if (paymentStatus === 'SUDAH PANJAR') return 'bg-amber-200/95 hover:bg-amber-300 text-slate-950';
+  return 'bg-rose-100 hover:bg-rose-200 text-rose-950';
+}
+
 export default function CalendarPage() {
   const navigate = useNavigate();
   const todayYMD = useMemo(() => toYMD(new Date()), []);
 
-  const [viewMode, setViewMode] = useState('month'); // 'month' | 'week' | 'unit'
+  const [viewMode, setViewMode] = useState('sheet'); // 'sheet' | 'month'
   const [cursor, setCursor] = useState(() => new Date());
   const [categories, setCategories] = useState([]);
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [unitFilter, setUnitFilter] = useState('ALL');
-  const [data, setData] = useState({ units: [], schedules: [], pendingBookings: [] });
+  const [data, setData] = useState({ units: [], schedules: [], backupSchedules: [], pendingBookings: [] });
   const [loading, setLoading] = useState(true);
 
-  const [selectedDate, setSelectedDate] = useState(null); // YYYY-MM-DD clicked on monthly calendar
+  const [selectedDate, setSelectedDate] = useState(null);
   const [selectedSchedule, setSelectedSchedule] = useState(null);
   const [selectedPending, setSelectedPending] = useState(null);
+  const [showPendingBar, setShowPendingBar] = useState(false);
 
   // Quick date-range availability checker
   const [checkStart, setCheckStart] = useState('');
@@ -58,17 +71,10 @@ export default function CalendarPage() {
   const range = useMemo(() => {
     const y = cursor.getFullYear();
     const m = cursor.getMonth();
-    if (viewMode === 'week') {
-      const start = new Date(cursor);
-      start.setDate(start.getDate() - start.getDay());
-      const end = new Date(start);
-      end.setDate(start.getDate() + 6);
-      return { startDate: toYMD(start), endDate: toYMD(end), startObj: start, endObj: end };
-    }
     const start = new Date(y, m, 1);
     const end = new Date(y, m + 1, 0);
     return { startDate: toYMD(start), endDate: toYMD(end), startObj: start, endObj: end };
-  }, [cursor, viewMode]);
+  }, [cursor]);
 
   async function loadCalendar() {
     setLoading(true);
@@ -84,7 +90,12 @@ export default function CalendarPage() {
         api.get(`/api/calendar?${qs.toString()}`),
         categories.length ? Promise.resolve(categories) : api.get('/api/catalog'),
       ]);
-      setData(calRes);
+      setData({
+        units: calRes.units || [],
+        schedules: calRes.schedules || [],
+        backupSchedules: calRes.backupSchedules || [],
+        pendingBookings: calRes.pendingBookings || [],
+      });
       if (!categories.length) setCategories(catRes);
     } catch (err) {
       console.error(err);
@@ -97,10 +108,22 @@ export default function CalendarPage() {
     loadCalendar();
   }, [range.startDate, range.endDate, categoryFilter, unitFilter, checkStart, checkEnd]);
 
-  function stepCursor(dir) {
+  function stepMonth(dir) {
     const d = new Date(cursor);
-    if (viewMode === 'week') d.setDate(d.getDate() + dir * 7);
-    else d.setMonth(d.getMonth() + dir);
+    d.setMonth(d.getMonth() + dir);
+    setCursor(d);
+  }
+
+  function setMonthIndex(monthIdx) {
+    const d = new Date(cursor);
+    d.setDate(1);
+    d.setMonth(monthIdx);
+    setCursor(d);
+  }
+
+  function stepYear(dir) {
+    const d = new Date(cursor);
+    d.setFullYear(d.getFullYear() + dir);
     setCursor(d);
   }
 
@@ -108,7 +131,29 @@ export default function CalendarPage() {
     setCursor(new Date());
   }
 
-  const monthDays = useMemo(() => {
+  // Every day 1..28/29/30/31 for the Spreadsheet Matrix rows
+  const daysInSelectedMonth = useMemo(() => {
+    const y = cursor.getFullYear();
+    const m = cursor.getMonth();
+    const count = new Date(y, m + 1, 0).getDate();
+    const arr = [];
+    for (let day = 1; day <= count; day++) {
+      const d = new Date(y, m, day);
+      const ymd = toYMD(d);
+      arr.push({
+        ymd,
+        dayNum: day,
+        dayLabel: `${String(day).padStart(2, '0')} ${MONTHS_SHORT[m]}`,
+        dayNameFull: DAYS_FULL[d.getDay()],
+        isSunday: d.getDay() === 0,
+        isToday: ymd === todayYMD,
+      });
+    }
+    return arr;
+  }, [cursor, todayYMD]);
+
+  // Cells for the secondary monthly grid view
+  const monthGridCells = useMemo(() => {
     const y = cursor.getFullYear();
     const m = cursor.getMonth();
     const firstDow = new Date(y, m, 1).getDay();
@@ -121,29 +166,79 @@ export default function CalendarPage() {
     return cells;
   }, [cursor]);
 
-  const weekDays = useMemo(() => {
-    const arr = [];
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(range.startObj);
-      d.setDate(range.startObj.getDate() + i);
-      arr.push({
-        ymd: toYMD(d),
-        dayName: DAYS_SHORT[d.getDay()],
-        dayNum: d.getDate(),
-        monthShort: MONTHS_ID[d.getMonth()].slice(0, 3),
-      });
-    }
-    return arr;
-  }, [range.startObj]);
-
-  // Filtered schedules matching currently displayed units
   const visibleUnitIds = useMemo(() => new Set(data.units.map((u) => u.id)), [data.units]);
   const visibleSchedules = useMemo(
     () => data.schedules.filter((s) => visibleUnitIds.has(s.fleet_unit_id)),
     [data.schedules, visibleUnitIds]
   );
 
-  // Quick availability check results
+  // Build 2-row spreadsheet column groups: categories + optional UNIT TAMBAHAN (backup units)
+  const columnGroups = useMemo(() => {
+    const groupMap = new Map();
+    for (const u of data.units) {
+      const key = u.category_name || 'ARMADA';
+      if (!groupMap.has(key)) {
+        groupMap.set(key, {
+          key,
+          label: key.replace(/\s*\(NON TOILET\)/i, '').replace(/\s*\(TOILET\)/i, ' (TOILET)'),
+          isBackup: false,
+          columns: [],
+        });
+      }
+      groupMap.get(key).columns.push({
+        colKey: `unit-${u.id}`,
+        type: 'regular',
+        unit: u,
+        title: u.unit_name,
+        subtitle: u.plate_number || `${u.seat_capacity} Seat`,
+      });
+    }
+
+    const groups = Array.from(groupMap.values());
+
+    // Add backup / temporary unit columns on the right (only if booked in this month and unitFilter is ALL)
+    if (unitFilter === 'ALL' && data.backupSchedules.length > 0) {
+      const backupColMap = new Map();
+      for (const bs of data.backupSchedules) {
+        if (!backupColMap.has(bs.backup_key)) {
+          backupColMap.set(bs.backup_key, {
+            colKey: `backup-${bs.backup_key}`,
+            type: 'backup',
+            backupKey: bs.backup_key,
+            title: bs.unit_name,
+            subtitle: bs.plate_number || 'BACKUP',
+          });
+        }
+      }
+      groups.push({
+        key: 'UNIT_TAMBAHAN',
+        label: 'UNIT TAMBAHAN (BACKUP)',
+        isBackup: true,
+        columns: Array.from(backupColMap.values()),
+      });
+    }
+
+    return groups;
+  }, [data.units, data.backupSchedules, unitFilter]);
+
+  const allColumns = useMemo(
+    () => columnGroups.flatMap((g) => g.columns),
+    [columnGroups]
+  );
+
+  // Fast schedule lookup per column + date
+  function findScheduleForCell(col, ymd) {
+    if (col.type === 'backup') {
+      return data.backupSchedules.find(
+        (s) => s.backup_key === col.backupKey && s.start_date <= ymd && s.end_date >= ymd
+      );
+    }
+    return visibleSchedules.find(
+      (s) => s.fleet_unit_id === col.unit.id && s.start_date <= ymd && s.end_date >= ymd
+    );
+  }
+
+  // Availability check results
   const availabilityResults = useMemo(() => {
     if (!checkStart || !checkEnd || checkEnd < checkStart) return null;
     return data.units.map((u) => {
@@ -164,7 +259,7 @@ export default function CalendarPage() {
     });
   }, [checkStart, checkEnd, data.units, data.schedules]);
 
-  // Selected date breakdown (shown when admin clicks a date cell on the calendar)
+  // Selected date breakdown (for Monthly grid click)
   const selectedDateInfo = useMemo(() => {
     if (!selectedDate) return null;
     const dayUnits = data.units.map((u) => {
@@ -179,29 +274,33 @@ export default function CalendarPage() {
       }
       return { unit: u, status: 'READY', schedule: null };
     });
+    const dayBackups = data.backupSchedules.filter(
+      (s) => s.start_date <= selectedDate && s.end_date >= selectedDate
+    );
     const dayPending = data.pendingBookings.filter(
       (p) => p.start_date <= selectedDate && p.end_date >= selectedDate
     );
     return {
       date: selectedDate,
       units: dayUnits,
+      backups: dayBackups,
       pending: dayPending,
       bookedCount: dayUnits.filter((x) => x.status === 'BOOKED').length,
       readyCount: dayUnits.filter((x) => x.status === 'READY').length,
       maintCount: dayUnits.filter((x) => x.status === 'MAINTENANCE').length,
     };
-  }, [selectedDate, data.units, visibleSchedules, data.pendingBookings]);
+  }, [selectedDate, data.units, visibleSchedules, data.backupSchedules, data.pendingBookings]);
 
   return (
-    <div className="space-y-5">
-      {/* Header + Quick View Switcher */}
+    <div className="space-y-4">
+      {/* Header + Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Kalender Jadwal Armada
           </h1>
           <p className="text-sm text-slate-500">
-            Pantau jadwal pemakaian setiap unit bus, cek ketersediaan tanggal cepat, dan cegah bentrok jadwal.
+            Tampilan spreadsheet jadwal bus: nama armada di atas, tanggal 1–31 di kiri. Klik kotak jadwal untuk melihat rincian.
           </p>
         </div>
 
@@ -216,44 +315,46 @@ export default function CalendarPage() {
             }`}
           >
             <SearchCheck className="h-4 w-4" />
-            Cek Ketersediaan Tanggal
+            Cek Tanggal Kosong
           </button>
 
           <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-bold shadow-xs">
-            {[
-              { id: 'month', label: 'Bulanan', icon: CalendarDays },
-              { id: 'week', label: 'Matrix Mingguan', icon: CalendarIcon },
-              { id: 'unit', label: 'Per Unit', icon: List },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setViewMode(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
-                    viewMode === tab.id
-                      ? 'bg-blue-700 text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {tab.label}
-                </button>
-              );
-            })}
+            <button
+              type="button"
+              onClick={() => setViewMode('sheet')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                viewMode === 'sheet'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              Spreadsheet
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('month')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                viewMode === 'month'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <CalendarDays className="h-3.5 w-3.5" />
+              Bulanan
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Quick Date Availability Checker Drawer/Card */}
+      {/* Quick Date Availability Checker */}
       {checkerOpen && (
-        <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-5 shadow-xs space-y-4">
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-4 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-extrabold text-blue-950">Cek Cepat Ketersediaan Armada</h3>
               <p className="text-xs text-slate-600">
-                Masukkan tanggal rencana perjalanan konsumen untuk langsung melihat unit yang kosong & siap dipakai.
+                Masukkan tanggal rencana perjalanan untuk melihat unit yang kosong & siap pakai.
               </p>
             </div>
             <button
@@ -316,27 +417,19 @@ export default function CalendarPage() {
                 </span>{' '}
                 dari {availabilityResults.length} unit
               </div>
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {availabilityResults.map((u) => (
                   <div
                     key={u.id}
-                    className={`flex items-start gap-2.5 rounded-xl border p-3 text-xs ${
+                    className={`rounded-xl border px-3 py-2 text-xs ${
                       u.isAvailable
-                        ? 'border-emerald-200 bg-white'
-                        : 'border-slate-200 bg-slate-100/80 opacity-75'
+                        ? 'border-emerald-200 bg-white text-slate-900'
+                        : 'border-rose-200 bg-rose-50/70 text-rose-900'
                     }`}
                   >
-                    <CheckCircle2
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        u.isAvailable ? 'text-emerald-600' : 'text-slate-400'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900 truncate">{u.unit_name}</div>
-                      <div className="text-[10px] text-slate-500">{u.category_name} • {u.seat_capacity} Seat</div>
-                      <div className={`mt-0.5 text-[11px] font-semibold ${u.isAvailable ? 'text-emerald-700' : 'text-rose-600'}`}>
-                        {u.note}
-                      </div>
+                    <div className="font-bold truncate">{u.unit_name}</div>
+                    <div className={`text-[10px] truncate ${u.isAvailable ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {u.note}
                     </div>
                   </div>
                 ))}
@@ -346,167 +439,392 @@ export default function CalendarPage() {
         </div>
       )}
 
-      {/* Toolbar: Filters + Date Navigation + Legend */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs font-bold text-slate-900">
-            <button
-              type="button"
-              onClick={() => stepCursor(-1)}
-              className="rounded-lg p-1.5 hover:bg-white hover:text-blue-700"
-              aria-label="Sebelumnya"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <span className="min-w-[140px] text-center">
-              {viewMode === 'week'
-                ? `${range.startObj.getDate()} ${MONTHS_ID[range.startObj.getMonth()].slice(0, 3)} – ${range.endObj.getDate()} ${MONTHS_ID[range.endObj.getMonth()].slice(0, 3)} ${range.endObj.getFullYear()}`
-                : `${MONTHS_ID[cursor.getMonth()]} ${cursor.getFullYear()}`}
-            </span>
-            <button
-              type="button"
-              onClick={() => stepCursor(1)}
-              className="rounded-lg p-1.5 hover:bg-white hover:text-blue-700"
-              aria-label="Berikutnya"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-
+      {/* Toolbar: Period Nav, Filters, Legend */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => stepMonth(-1)}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+            title="Bulan sebelumnya"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <span className="min-w-[130px] text-center text-sm font-extrabold text-slate-900">
+            {MONTHS_ID[cursor.getMonth()]} {cursor.getFullYear()}
+          </span>
+          <button
+            type="button"
+            onClick={() => stepMonth(1)}
+            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+            title="Bulan berikutnya"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
           <button
             type="button"
             onClick={goToday}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+            className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-100"
           >
-            Hari Ini
+            Bulan Ini
           </button>
-
-          <div className="flex items-center gap-2">
-            <Filter className="h-3.5 w-3.5 text-slate-400" />
-            <select
-              value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                setUnitFilter('ALL');
-              }}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700"
-            >
-              <option value="ALL">Semua Kategori</option>
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            <select
-              value={unitFilter}
-              onChange={(e) => setUnitFilter(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700"
-            >
-              <option value="ALL">Semua Unit</option>
-              {data.units.map((u) => (
-                <option key={u.id} value={u.id}>{u.unit_name} ({u.plate_number})</option>
-              ))}
-            </select>
-          </div>
         </div>
 
-        {/* Compact Color Legend */}
-        <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Ready
+        <div className="flex flex-wrap items-center gap-2">
+          <Filter className="h-3.5 w-3.5 text-slate-400" />
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setUnitFilter('ALL');
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700"
+          >
+            <option value="ALL">Semua Kategori</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+
+          <select
+            value={unitFilter}
+            onChange={(e) => setUnitFilter(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700"
+          >
+            <option value="ALL">Semua Unit</option>
+            {data.units.map((u) => (
+              <option key={u.id} value={u.id}>{u.unit_name}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-slate-600">
+          <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5">
+            <span className="h-2.5 w-2.5 rounded-xs border border-slate-300 bg-white" /> Kosong / Ready
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Menunggu
+          <span className="inline-flex items-center gap-1 rounded-md bg-sky-100 px-2 py-0.5 text-sky-900">
+            <span className="h-2.5 w-2.5 rounded-xs bg-sky-300" /> Lunas
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-rose-600" /> Terjadwal (ACC)
+          <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-amber-900">
+            <span className="h-2.5 w-2.5 rounded-xs bg-amber-300" /> Sudah Panjar
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-slate-400" /> Maintenance
+          <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-rose-800">
+            <span className="h-2.5 w-2.5 rounded-xs bg-rose-200" /> Belum Panjar
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 text-white">
+            <span className="h-2.5 w-2.5 rounded-xs bg-slate-500" /> Reparasi
           </span>
         </div>
       </div>
 
-      {/* MONTH VIEW (Click any date to inspect all units on that date) */}
-      {viewMode === 'month' && (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-[11px] font-semibold text-slate-500">
-            <span>Klik tanggal pada kalender untuk melihat daftar unit armada pada hari tersebut.</span>
-            {loading && <span className="text-blue-600">Memuat jadwal...</span>}
+      {/* Compact Pending Bookings Strip (does not lock fleet) */}
+      {data.pendingBookings.length > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowPendingBar(!showPendingBar)}
+            className="flex w-full items-center justify-between gap-2 font-bold text-amber-900"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Clock className="h-4 w-4 text-amber-600" />
+              {data.pendingBookings.length} Booking Menunggu Validasi pada {MONTHS_ID[cursor.getMonth()]} (belum mengunci unit)
+            </span>
+            <span className="text-[11px] underline">{showPendingBar ? 'Sembunyikan' : 'Lihat Daftar'}</span>
+          </button>
+          {showPendingBar && (
+            <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {data.pendingBookings.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setSelectedPending(p)}
+                  className="rounded-xl border border-amber-300 bg-white px-3 py-2 text-left transition hover:bg-amber-100/70"
+                >
+                  <div className="font-bold text-slate-900 truncate">{p.customer_name}</div>
+                  <div className="text-[10px] text-amber-800 truncate">
+                    {formatDateID(p.start_date, true)} – {formatDateID(p.end_date, true)} • {p.destination}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VIEW 1: SPREADSHEET DISPATCH MATRIX */}
+      {viewMode === 'sheet' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm">
+          {loading ? (
+            <div className="p-12 text-center text-sm text-slate-500">
+              Memuat jadwal spreadsheet armada...
+            </div>
+          ) : allColumns.length === 0 ? (
+            <div className="p-12 text-center text-sm text-slate-500">
+              Belum ada unit armada yang sesuai filter.
+            </div>
+          ) : (
+            <div className="max-h-[68vh] overflow-auto">
+              <table className="w-max min-w-full border-collapse text-[11px]">
+                <thead className="sticky top-0 z-20">
+                  {/* Row 1: Category Group Headers */}
+                  <tr>
+                    <th
+                      rowSpan={2}
+                      className="sticky left-0 z-30 w-[84px] min-w-[84px] border-r border-b-2 border-slate-300 bg-[#0B1B46] px-2 py-2.5 text-center text-[10px] font-extrabold tracking-wider text-white uppercase"
+                    >
+                      HARI
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky left-[84px] z-30 w-[68px] min-w-[68px] border-r-2 border-b-2 border-slate-400 bg-[#0F2459] px-2 py-2.5 text-center text-[10px] font-extrabold tracking-wider text-sky-200 uppercase"
+                    >
+                      TGL
+                    </th>
+                    {columnGroups.map((g) => (
+                      <th
+                        key={g.key}
+                        colSpan={g.columns.length}
+                        className={`border-r-2 border-b border-slate-400 px-2 py-1.5 text-center text-[10px] font-extrabold tracking-wider uppercase ${getGroupHeaderStyle(
+                          g.label,
+                          g.isBackup
+                        )}`}
+                      >
+                        {g.label}
+                      </th>
+                    ))}
+                  </tr>
+
+                  {/* Row 2: Individual Unit Columns (Plate + Bold Unit Name) */}
+                  <tr>
+                    {columnGroups.map((g) =>
+                      g.columns.map((col, colIdx) => {
+                        const isLastInGroup = colIdx === g.columns.length - 1;
+                        const isMaint = col.type === 'regular' && col.unit.operational_status === 'MAINTENANCE';
+                        return (
+                          <th
+                            key={col.colKey}
+                            className={`w-[138px] min-w-[138px] max-w-[156px] border-b-2 px-2 py-2 text-center align-middle ${
+                              isLastInGroup ? 'border-r-2 border-r-slate-400' : 'border-r border-r-slate-300'
+                            } ${
+                              isMaint
+                                ? 'bg-slate-900 border-b-slate-700 text-white'
+                                : col.type === 'backup'
+                                ? 'bg-rose-50 border-b-rose-300 text-rose-950'
+                                : 'bg-amber-50 border-b-slate-400 text-slate-900'
+                            }`}
+                          >
+                            <div
+                              className={`text-[9px] font-semibold tracking-wide truncate ${
+                                isMaint ? 'text-slate-400' : col.type === 'backup' ? 'text-rose-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {col.subtitle}
+                            </div>
+                            <div className="mt-0.5 text-[11px] font-extrabold leading-tight truncate">
+                              {col.title}
+                            </div>
+                          </th>
+                        );
+                      })
+                    )}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {daysInSelectedMonth.map((day, rowIdx) => {
+                    const prevDay = daysInSelectedMonth[rowIdx - 1];
+                    const nextDay = daysInSelectedMonth[rowIdx + 1];
+
+                    return (
+                      <tr key={day.ymd} className="group">
+                        {/* Sticky Left Col 1: HARI */}
+                        <td
+                          className={`sticky left-0 z-10 w-[84px] min-w-[84px] border-r border-b border-slate-200 px-2 py-2 text-center font-bold whitespace-nowrap ${
+                            day.isToday
+                              ? 'bg-blue-100 text-blue-800'
+                              : day.isSunday
+                              ? 'bg-rose-50 text-rose-600'
+                              : 'bg-white text-slate-700'
+                          }`}
+                        >
+                          {day.dayNameFull}
+                        </td>
+
+                        {/* Sticky Left Col 2: TGL */}
+                        <td
+                          className={`sticky left-[84px] z-10 w-[68px] min-w-[68px] border-r-2 border-b border-r-slate-400 border-b-slate-200 px-2 py-2 text-center font-extrabold whitespace-nowrap tabular-nums ${
+                            day.isToday
+                              ? 'bg-blue-600 text-white'
+                              : day.isSunday
+                              ? 'bg-rose-50 text-rose-600'
+                              : 'bg-slate-50 text-slate-900'
+                          }`}
+                        >
+                          {day.dayLabel}
+                        </td>
+
+                        {/* Unit Cells */}
+                        {columnGroups.map((g) =>
+                          g.columns.map((col, colIdx) => {
+                            const isLastInGroup = colIdx === g.columns.length - 1;
+                            const rightBorder = isLastInGroup
+                              ? 'border-r-2 border-r-slate-400'
+                              : 'border-r border-r-slate-200';
+
+                            // Maintenance unit column = continuous dark charcoal REPARASI bar
+                            if (col.type === 'regular' && col.unit.operational_status === 'MAINTENANCE') {
+                              return (
+                                <td
+                                  key={col.colKey}
+                                  className={`${rightBorder} border-b border-b-slate-800 bg-slate-900 px-1.5 py-2 text-center text-[9px] font-extrabold tracking-widest text-slate-300 select-none`}
+                                >
+                                  REPARASI
+                                </td>
+                              );
+                            }
+
+                            const sched = findScheduleForCell(col, day.ymd);
+                            if (!sched) {
+                              return (
+                                <td
+                                  key={col.colKey}
+                                  className={`${rightBorder} border-b border-b-slate-200 px-1.5 py-2 ${
+                                    day.isToday ? 'bg-blue-50/40' : day.isSunday ? 'bg-slate-50/60' : 'bg-white'
+                                  }`}
+                                />
+                              );
+                            }
+
+                            const prevSched = prevDay ? findScheduleForCell(col, prevDay.ymd) : null;
+                            const nextSched = nextDay ? findScheduleForCell(col, nextDay.ymd) : null;
+                            const sameAsPrev = prevSched && prevSched.booking_id === sched.booking_id;
+                            const sameAsNext = nextSched && nextSched.booking_id === sched.booking_id;
+
+                            return (
+                              <td
+                                key={col.colKey}
+                                onClick={() => setSelectedSchedule(sched)}
+                                title={`${sched.customer_name} — ${sched.destination} (${sched.payment_status})`}
+                                className={`${rightBorder} cursor-pointer px-2 py-1.5 text-center align-middle transition ${
+                                  sameAsNext ? 'border-b border-b-black/5' : 'border-b-2 border-b-slate-400'
+                                } ${getCellTone(sched.payment_status)}`}
+                              >
+                                <div className="leading-tight">
+                                  <div className={`text-[10px] font-extrabold truncate ${sameAsPrev ? 'opacity-85' : ''}`}>
+                                    {sched.customer_name}
+                                  </div>
+                                  <div className="text-[9px] font-medium opacity-80 truncate">
+                                    {sched.destination}
+                                  </div>
+                                </div>
+                              </td>
+                            );
+                          })
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Spreadsheet-style Bottom Month Sheet Tabs */}
+          <div className="flex flex-wrap items-center gap-1 border-t-2 border-slate-300 bg-slate-100 px-3 py-2">
+            <div className="mr-2 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-extrabold text-slate-900">
+              <button
+                type="button"
+                onClick={() => stepYear(-1)}
+                className="rounded p-0.5 hover:bg-slate-100"
+                title="Tahun sebelumnya"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="px-1 tabular-nums">{cursor.getFullYear()}</span>
+              <button
+                type="button"
+                onClick={() => stepYear(1)}
+                className="rounded p-0.5 hover:bg-slate-100"
+                title="Tahun berikutnya"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex flex-1 gap-1 overflow-x-auto pb-0.5">
+              {MONTHS_ID.map((mName, idx) => {
+                const active = cursor.getMonth() === idx;
+                return (
+                  <button
+                    key={mName}
+                    type="button"
+                    onClick={() => setMonthIndex(idx)}
+                    className={`shrink-0 rounded-t-lg border px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wide transition ${
+                      active
+                        ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                        : 'border-slate-300 bg-white text-slate-600 hover:bg-blue-50 hover:text-blue-700'
+                    }`}
+                  >
+                    {mName}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+        </div>
+      )}
+
+      {/* VIEW 2: MONTHLY CALENDAR GRID */}
+      {viewMode === 'month' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50 text-center text-[11px] font-bold tracking-wider text-slate-500 uppercase">
             {DAYS_SHORT.map((d) => (
-              <div key={d} className="py-3">{d}</div>
+              <div key={d} className="py-2.5">{d}</div>
             ))}
           </div>
           <div className="grid grid-cols-7 divide-x divide-y divide-slate-100">
-            {monthDays.map((ymd, idx) => {
-              if (!ymd) return <div key={`empty-${idx}`} className="min-h-[104px] bg-slate-50/60" />;
-              const dayNum = Number(ymd.slice(8, 10));
-              const isToday = ymd === todayYMD;
-              const isSelected = ymd === selectedDate;
+            {monthGridCells.map((ymd, idx) => {
+              if (!ymd) return <div key={`empty-${idx}`} className="min-h-[104px] bg-slate-50/50" />;
               const dayScheds = visibleSchedules.filter((s) => s.start_date <= ymd && s.end_date >= ymd);
               const dayPending = data.pendingBookings.filter((p) => p.start_date <= ymd && p.end_date >= ymd);
-              const maintOnDay = data.units.filter((u) => u.operational_status === 'MAINTENANCE').length;
-              const readyOnDay = Math.max(0, data.units.length - dayScheds.length - maintOnDay);
+              const isToday = ymd === todayYMD;
+              const dayNum = Number(ymd.slice(8, 10));
 
               return (
                 <button
                   key={ymd}
                   type="button"
                   onClick={() => setSelectedDate(ymd)}
-                  className={`group flex min-h-[104px] flex-col justify-between p-2.5 text-left transition ${
-                    isSelected
-                      ? 'bg-blue-50 ring-2 ring-inset ring-blue-600'
-                      : isToday
-                      ? 'bg-blue-50/40 hover:bg-blue-50/80'
-                      : 'hover:bg-slate-50'
+                  className={`flex min-h-[104px] flex-col p-2 text-left transition hover:bg-blue-50/60 ${
+                    isToday ? 'bg-blue-50/40' : 'bg-white'
                   }`}
                 >
-                  <div className="flex w-full items-center justify-between">
+                  <div className="flex items-center justify-between">
                     <span
-                      className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold transition ${
-                        isToday
-                          ? 'bg-blue-600 text-white shadow-xs'
-                          : isSelected
-                          ? 'bg-blue-700 text-white'
-                          : 'text-slate-800 group-hover:bg-blue-100 group-hover:text-blue-700'
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-extrabold tabular-nums ${
+                        isToday ? 'bg-blue-700 text-white' : 'text-slate-700'
                       }`}
                     >
                       {dayNum}
                     </span>
-                    <span className="text-[10px] font-semibold text-emerald-600">
-                      {readyOnDay} Ready
-                    </span>
+                    {dayPending.length > 0 && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                        {dayPending.length} pending
+                      </span>
+                    )}
                   </div>
-
-                  <div className="mt-2 space-y-1">
+                  <div className="mt-1.5 space-y-1 w-full">
                     {dayScheds.slice(0, 3).map((s) => (
                       <div
-                        key={`chip-${s.id}-${ymd}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedSchedule(s);
-                        }}
-                        title={`${s.unit_name || s.unit_code} — ${s.customer_name} (${s.destination})`}
-                        className="truncate rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-2xs transition hover:bg-rose-700"
+                        key={s.id}
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-bold truncate ${getCellTone(s.payment_status)}`}
                       >
                         {s.unit_name || s.unit_code}
                       </div>
                     ))}
                     {dayScheds.length > 3 && (
-                      <div className="rounded-md bg-rose-100 px-1.5 py-0.5 text-center text-[10px] font-bold text-rose-800">
-                        +{dayScheds.length - 3} armada lainnya
-                      </div>
-                    )}
-                    {dayPending.length > 0 && (
-                      <div className="inline-flex w-full items-center justify-between rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 border border-amber-300">
-                        <span>Menunggu</span>
-                        <span>{dayPending.length}</span>
-                      </div>
-                    )}
-                    {dayScheds.length === 0 && dayPending.length === 0 && (
-                      <div className="rounded-md bg-emerald-50 px-2 py-0.5 text-center text-[10px] font-semibold text-emerald-700 border border-emerald-200/70">
-                        Tersedia
+                      <div className="text-[9px] font-bold text-blue-600">
+                        +{dayScheds.length - 3} unit lainnya
                       </div>
                     )}
                   </div>
@@ -517,367 +835,226 @@ export default function CalendarPage() {
         </div>
       )}
 
-      {/* WEEK MATRIX VIEW (Fleet Dispatch Board) */}
-      {viewMode === 'week' && (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600">
-                <tr>
-                  <th className="px-4 py-3 min-w-[210px]">Unit Armada</th>
-                  {weekDays.map((d) => {
-                    const isToday = d.ymd === todayYMD;
-                    return (
-                      <th
-                        key={d.ymd}
-                        className={`px-2 py-3 text-center min-w-[120px] ${
-                          isToday ? 'bg-blue-50 text-blue-700' : ''
-                        }`}
-                      >
-                        <div>{d.dayName}</div>
-                        <div className="text-xs font-extrabold">
-                          {d.dayNum} {d.monthShort}
-                        </div>
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {data.units.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50/60">
-                    <td className="px-4 py-3">
-                      <div className="font-bold text-slate-900">{u.unit_name}</div>
-                      <div className="text-[10px] text-slate-500">
-                        {u.plate_number} • {u.seat_capacity} Seat
-                      </div>
-                    </td>
-                    {weekDays.map((d) => {
-                      const isToday = d.ymd === todayYMD;
-                      if (u.operational_status === 'MAINTENANCE') {
-                        return (
-                          <td key={d.ymd} className={`p-1.5 text-center ${isToday ? 'bg-blue-50/30' : ''}`}>
-                            <div className="rounded-lg bg-slate-200/80 py-2.5 text-[10px] font-bold text-slate-600">
-                              MAINTENANCE
-                            </div>
-                          </td>
-                        );
-                      }
-                      const match = visibleSchedules.find(
-                        (s) => s.fleet_unit_id === u.id && s.start_date <= d.ymd && s.end_date >= d.ymd
-                      );
-                      if (match) {
-                        return (
-                          <td key={d.ymd} className={`p-1.5 ${isToday ? 'bg-blue-50/30' : ''}`}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedSchedule(match)}
-                              className="w-full rounded-lg bg-rose-600 px-2.5 py-2 text-left text-[10px] font-bold text-white shadow-2xs transition hover:bg-rose-700"
-                            >
-                              <div className="truncate">{match.customer_name}</div>
-                              <div className="truncate font-normal text-rose-100">{match.destination}</div>
-                            </button>
-                          </td>
-                        );
-                      }
-                      return (
-                        <td key={d.ymd} className={`p-1.5 text-center ${isToday ? 'bg-blue-50/30' : ''}`}>
-                          <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/70 py-2.5 text-[10px] font-bold text-emerald-700">
-                            READY
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* PER-UNIT DISPATCH LIST */}
-      {viewMode === 'unit' && (
-        <div className="grid gap-4 md:grid-cols-2">
-          {data.units.map((u) => {
-            const unitScheds = visibleSchedules.filter((s) => s.fleet_unit_id === u.id);
-            const totalBusyDays = unitScheds.reduce((sum, s) => sum + Number(s.total_days || 0), 0);
-            return (
-              <div key={u.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-                <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
-                  <div>
-                    <div className="font-extrabold text-slate-900">{u.unit_name}</div>
-                    <div className="text-xs text-slate-500">
-                      {u.plate_number} • {u.category_name} • {u.seat_capacity} Seat
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end gap-1">
-                    <FleetStatusBadge status={u.operational_status} />
-                    <span className="text-[10px] font-bold text-blue-600">
-                      {totalBusyDays} Hari Terjadwal
-                    </span>
-                  </div>
-                </div>
-                <div className="mt-3 space-y-2">
-                  {unitScheds.length === 0 ? (
-                    <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 px-3.5 py-2.5 text-xs font-semibold text-emerald-700">
-                      Tidak ada jadwal terpakai pada periode ini (Tersedia).
-                    </div>
-                  ) : (
-                    unitScheds.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => setSelectedSchedule(s)}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2.5 text-left text-xs transition hover:bg-rose-100/70"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-bold text-rose-950 truncate">
-                            {s.so_number || s.booking_number} — {s.customer_name}
-                          </div>
-                          <div className="text-[11px] text-rose-700">
-                            {formatDateID(s.start_date, true)} s.d. {formatDateID(s.end_date, true)} ({s.total_days} hari) • {s.destination}
-                          </div>
-                        </div>
-                        <PaymentStatusBadge status={s.payment_status} />
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Centered Modal: Daftar Unit pada Tanggal yang Diklik */}
+      {/* Selected Date Breakdown Modal (from Monthly view) */}
       {selectedDateInfo && (
         <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
           onClick={() => setSelectedDate(null)}
         >
           <div
-            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-slate-50 shadow-2xl"
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between bg-gradient-to-r from-[#0B1120] via-[#0F172A] to-blue-950 px-6 py-4 text-white">
+            <div className="shrink-0 flex items-center justify-between bg-[#0B1B46] px-6 py-4 text-white">
               <div>
-                <div className="text-[11px] font-bold tracking-wider text-sky-300 uppercase">
-                  Status Seluruh Armada pada Tanggal
-                </div>
-                <h3 className="mt-0.5 text-lg font-extrabold">{formatDateID(selectedDateInfo.date)}</h3>
-                <div className="mt-1 flex flex-wrap gap-2 text-[11px]">
-                  <span className="rounded-md bg-rose-500/20 px-2 py-0.5 font-bold text-rose-300">
-                    {selectedDateInfo.bookedCount} Terpakai
-                  </span>
-                  <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-bold text-emerald-300">
-                    {selectedDateInfo.readyCount} Ready
-                  </span>
-                  {selectedDateInfo.maintCount > 0 && (
-                    <span className="rounded-md bg-slate-500/30 px-2 py-0.5 font-bold text-slate-300">
-                      {selectedDateInfo.maintCount} Maintenance
-                    </span>
-                  )}
-                  {selectedDateInfo.pending.length > 0 && (
-                    <span className="rounded-md bg-amber-500/20 px-2 py-0.5 font-bold text-amber-300">
-                      {selectedDateInfo.pending.length} Menunggu ACC
-                    </span>
-                  )}
-                </div>
+                <div className="text-xs font-semibold text-sky-300">Status Armada Harian</div>
+                <div className="text-lg font-extrabold">{formatDateID(selectedDateInfo.date)}</div>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedDate(null)}
-                className="rounded-xl bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
+                className="rounded-xl bg-white/10 p-1.5 text-slate-200 hover:bg-white/20"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-              {/* Unit List */}
-              <div>
-                <div className="mb-2 text-[11px] font-bold tracking-wider text-slate-500 uppercase">
-                  Daftar Unit Armada (Klik unit terpakai untuk lihat detail penyewaan)
+              <div className="grid grid-cols-3 gap-2.5 text-center">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5">
+                  <div className="text-[10px] font-bold text-emerald-700 uppercase">Ready</div>
+                  <div className="text-lg font-extrabold text-emerald-800">{selectedDateInfo.readyCount}</div>
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {selectedDateInfo.units.map(({ unit, status, schedule }) => {
-                    if (status === 'BOOKED') {
-                      return (
-                        <button
-                          key={unit.id}
-                          type="button"
-                          onClick={() => setSelectedSchedule(schedule)}
-                          className="flex items-start justify-between gap-2 rounded-2xl border border-rose-200 bg-white p-3.5 text-left shadow-2xs transition hover:border-rose-400 hover:bg-rose-50/40"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-600" />
-                              <span className="font-extrabold text-slate-900 truncate">{unit.unit_name}</span>
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-slate-500">
-                              {unit.plate_number} • {unit.category_name}
-                            </div>
-                            <div className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-900">
-                              <div className="font-bold truncate">
-                                {schedule.so_number || schedule.booking_number} — {schedule.customer_name}
-                              </div>
-                              <div className="truncate text-rose-700">{schedule.destination}</div>
-                            </div>
-                          </div>
-                          <span className="shrink-0 rounded-lg bg-rose-600 px-2 py-1 text-[10px] font-bold text-white">
-                            Detail →
-                          </span>
-                        </button>
-                      );
-                    }
-
-                    if (status === 'MAINTENANCE') {
-                      return (
-                        <div
-                          key={unit.id}
-                          className="flex items-start justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-100/80 p-3.5 opacity-80"
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-slate-400" />
-                              <span className="font-bold text-slate-700">{unit.unit_name}</span>
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-slate-500">
-                              {unit.plate_number} • {unit.category_name}
-                            </div>
-                          </div>
-                          <span className="rounded-lg bg-slate-300 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                            MAINTENANCE
-                          </span>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div
-                        key={unit.id}
-                        className="flex items-start justify-between gap-2 rounded-2xl border border-emerald-200/80 bg-white p-3.5"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500" />
-                            <span className="font-bold text-slate-900">{unit.unit_name}</span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500">
-                            {unit.plate_number} • {unit.category_name} ({unit.seat_capacity} Seat)
-                          </div>
-                        </div>
-                        <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                          READY
-                        </span>
-                      </div>
-                    );
-                  })}
+                <div className="rounded-xl border border-sky-200 bg-sky-50 p-2.5">
+                  <div className="text-[10px] font-bold text-sky-700 uppercase">Beroperasi</div>
+                  <div className="text-lg font-extrabold text-sky-900">{selectedDateInfo.bookedCount}</div>
+                </div>
+                <div className="rounded-xl border border-slate-300 bg-slate-100 p-2.5">
+                  <div className="text-[10px] font-bold text-slate-600 uppercase">Reparasi</div>
+                  <div className="text-lg font-extrabold text-slate-800">{selectedDateInfo.maintCount}</div>
                 </div>
               </div>
 
-              {/* Pending Bookings on this Date */}
-              {selectedDateInfo.pending.length > 0 && (
-                <div>
-                  <div className="mb-2 text-[11px] font-bold tracking-wider text-amber-700 uppercase">
-                    Booking Menunggu Konfirmasi pada Tanggal Ini
-                  </div>
-                  <div className="space-y-2">
-                    {selectedDateInfo.pending.map((p) => (
+              <div className="space-y-2">
+                {selectedDateInfo.units.map(({ unit, status, schedule }) => {
+                  if (status === 'BOOKED') {
+                    return (
                       <button
-                        key={p.id}
+                        key={unit.id}
                         type="button"
-                        onClick={() => setSelectedPending(p)}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left transition hover:bg-amber-100"
+                        onClick={() => setSelectedSchedule(schedule)}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-left transition hover:bg-sky-100"
                       >
                         <div>
-                          <div className="font-bold text-amber-950">
-                            {p.customer_name} — {p.category_name} ({p.passenger_count} Pax)
-                          </div>
-                          <div className="text-[11px] text-amber-800">
-                            {p.booking_number} • Tujuan: {p.destination} ({p.total_days} Hari)
+                          <div className="font-extrabold text-slate-900">{unit.unit_name}</div>
+                          <div className="text-[11px] text-slate-600">
+                            {schedule.customer_name} • {schedule.destination} ({schedule.so_number || schedule.booking_number})
                           </div>
                         </div>
-                        <span className="rounded-lg bg-amber-500 px-2.5 py-1 text-[10px] font-bold text-white">
-                          Lihat / ACC →
+                        <span className="rounded-lg bg-blue-700 px-2.5 py-1 text-[10px] font-bold text-white">
+                          Detail →
                         </span>
                       </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                    );
+                  }
+                  if (status === 'MAINTENANCE') {
+                    return (
+                      <div key={unit.id} className="flex items-center justify-between rounded-xl border border-slate-300 bg-slate-900 px-3 py-2.5 text-white">
+                        <div>
+                          <div className="font-bold">{unit.unit_name}</div>
+                          <div className="text-[10px] text-slate-400">{unit.plate_number}</div>
+                        </div>
+                        <span className="rounded bg-slate-700 px-2 py-0.5 text-[10px] font-bold">REPARASI</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={unit.id} className="flex items-center justify-between rounded-xl border border-emerald-200 bg-white px-3 py-2.5">
+                      <div>
+                        <div className="font-bold text-slate-900">{unit.unit_name}</div>
+                        <div className="text-[10px] text-slate-500">{unit.plate_number} • {unit.category_name}</div>
+                      </div>
+                      <span className="rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">READY</span>
+                    </div>
+                  );
+                })}
+                {selectedDateInfo.backups.map((bs) => (
+                  <button
+                    key={bs.id}
+                    type="button"
+                    onClick={() => setSelectedSchedule(bs)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left transition hover:bg-amber-100"
+                  >
+                    <div>
+                      <div className="font-extrabold text-slate-900">
+                        {bs.unit_name} <span className="ml-1 rounded bg-amber-200 px-1.5 py-0.5 text-[9px] text-amber-900">BACKUP</span>
+                      </div>
+                      <div className="text-[11px] text-slate-600">{bs.customer_name} • {bs.destination}</div>
+                    </div>
+                    <span className="rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-bold text-white">Detail →</span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Centered Executive Modal: Schedule Detail */}
-      {selectedSchedule && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
-          onClick={() => setSelectedSchedule(null)}
-        >
+      {/* Rich Dispatch Detail Modal (matching spreadsheet comment popup) */}
+      {selectedSchedule && (() => {
+        const totalPrice = Number(selectedSchedule.total_rental_price || 0);
+        const totalDays = Number(selectedSchedule.total_days || 1);
+        const perDay = totalDays > 0 ? totalPrice / totalDays : 0;
+
+        return (
           <div
-            className="w-full max-w-lg overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+            onClick={() => setSelectedSchedule(null)}
           >
-            <div className="flex items-start justify-between bg-gradient-to-r from-[#0B1120] via-[#0F172A] to-blue-950 px-6 py-4 text-white">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-blue-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-300">
-                    NO. SO: {selectedSchedule.so_number || '-'}
-                  </span>
-                  <PaymentStatusBadge status={selectedSchedule.payment_status} />
+            <div
+              className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="shrink-0 flex items-start justify-between bg-gradient-to-r from-[#0B1120] via-[#0F172A] to-blue-950 px-6 py-4 text-white">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-blue-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-300">
+                      NO. SO: {selectedSchedule.so_number || selectedSchedule.booking_number}
+                    </span>
+                    <PaymentStatusBadge status={selectedSchedule.payment_status} />
+                    {selectedSchedule.is_backup && (
+                      <span className="rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-950">
+                        UNIT BACKUP
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 text-lg font-extrabold flex items-center gap-2">
+                    <Bus className="h-4 w-4 text-sky-400" />
+                    {selectedSchedule.unit_name || selectedSchedule.unit_code}
+                  </div>
+                  <div className="text-xs text-slate-300">
+                    {selectedSchedule.plate_number || 'Tanpa Plat'} • {selectedSchedule.category_name}
+                  </div>
                 </div>
-                <div className="mt-1 text-lg font-extrabold">{selectedSchedule.unit_name || selectedSchedule.unit_code}</div>
-                <div className="text-xs text-slate-300">
-                  {selectedSchedule.plate_number} • {selectedSchedule.category_name}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedSchedule(null)}
-                className="rounded-xl bg-white/10 p-1.5 text-slate-300 hover:bg-white/20 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="space-y-4 p-6 text-xs">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2.5">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Penyewa</span>
-                  <strong className="text-slate-900">{selectedSchedule.customer_name} ({selectedSchedule.whatsapp_number})</strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Tanggal Sewa</span>
-                  <strong className="text-slate-900">
-                    {formatDateID(selectedSchedule.start_date, true)} s.d. {formatDateID(selectedSchedule.end_date, true)} ({selectedSchedule.total_days} Hari)
-                  </strong>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Driver / Kru</span>
-                  <strong className="text-slate-900">
-                    {selectedSchedule.driver_name || '-'} / {selectedSchedule.crew_name || '-'}
-                  </strong>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSchedule(null)}
+                  className="rounded-xl bg-white/10 p-1.5 text-slate-300 hover:bg-white/20 hover:text-white"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
 
-              <div className="relative pl-5 space-y-2.5 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-0.5 before:bg-blue-200">
-                <div className="relative">
-                  <span className="absolute -left-5 top-1 h-3 w-3 rounded-full border-2 border-blue-600 bg-white" />
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Titik Penjemputan</div>
-                  <div className="font-bold text-slate-900">{selectedSchedule.pickup_point}</div>
+              <div className="flex-1 overflow-y-auto space-y-4 p-6 text-xs">
+                {/* Summary Info */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Penyewa</span>
+                    <strong className="text-slate-900 text-right">{selectedSchedule.customer_name}</strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">No. HP / WhatsApp</span>
+                    <strong className="text-blue-700 text-right">{selectedSchedule.whatsapp_number}</strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Pemakaian</span>
+                    <strong className="text-slate-900 text-right">
+                      {formatDateID(selectedSchedule.start_date, true)} s.d. {formatDateID(selectedSchedule.end_date, true)} ({selectedSchedule.total_days} Hari)
+                    </strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Driver / Kru</span>
+                    <strong className="text-slate-900 text-right">
+                      {selectedSchedule.driver_name || '-'} / {selectedSchedule.crew_name || '-'}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Kode Booking</span>
+                    <span className="text-slate-600 text-right">{selectedSchedule.booking_number}</span>
+                  </div>
                 </div>
-                <div className="relative">
-                  <span className="absolute -left-5 top-1 h-3 w-3 rounded-full bg-blue-600" />
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Tujuan Perjalanan</div>
-                  <div className="font-bold text-slate-900">{selectedSchedule.destination}</div>
+
+                {/* Route */}
+                <div className="relative pl-5 space-y-2.5 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-0.5 before:bg-blue-200">
+                  <div className="relative">
+                    <span className="absolute -left-5 top-1 h-3 w-3 rounded-full border-2 border-blue-600 bg-white" />
+                    <div className="text-[10px] font-bold text-slate-400 uppercase">Titik Penjemputan</div>
+                    <div className="font-bold text-slate-900">{selectedSchedule.pickup_point}</div>
+                  </div>
+                  <div className="relative">
+                    <span className="absolute -left-5 top-1 h-3 w-3 rounded-full bg-blue-600" />
+                    <div className="text-[10px] font-bold text-slate-400 uppercase">Tujuan Perjalanan</div>
+                    <div className="font-bold text-slate-900">{selectedSchedule.destination}</div>
+                  </div>
+                  {selectedSchedule.route && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+                      <strong className="text-slate-500 uppercase text-[10px]">Rute:</strong> {selectedSchedule.route}
+                    </div>
+                  )}
                 </div>
+
+                {/* Financial Mini Strip (Biaya/Hari, Total, DP/Terbayar, Sisa) */}
+                {totalPrice > 0 && (
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                      <div className="text-[10px] text-slate-500 font-semibold">Biaya Sewa</div>
+                      <div className="mt-0.5 font-extrabold text-slate-900 tabular-nums">{formatRupiah(totalPrice)}</div>
+                      <div className="text-[9px] text-blue-600 font-semibold">{formatRupiah(perDay)}/hr</div>
+                    </div>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5">
+                      <div className="text-[10px] text-emerald-700 font-semibold">Terbayar</div>
+                      <div className="mt-0.5 font-extrabold text-emerald-700 tabular-nums">{formatRupiah(selectedSchedule.total_paid)}</div>
+                      <div className="text-[9px] text-emerald-700/80">DP: {formatRupiah(selectedSchedule.total_dp)}</div>
+                    </div>
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5">
+                      <div className="text-[10px] text-rose-700 font-semibold">Sisa</div>
+                      <div className="mt-0.5 font-extrabold text-rose-700 tabular-nums">{formatRupiah(selectedSchedule.remaining_amount)}</div>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-4">
+              <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
                 <a
                   href={buildWhatsAppUrl(
                     selectedSchedule.whatsapp_number,
@@ -885,7 +1062,7 @@ export default function CalendarPage() {
                   )}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 font-bold text-white hover:bg-emerald-500"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500"
                 >
                   <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
                 </a>
@@ -895,20 +1072,20 @@ export default function CalendarPage() {
                     setSelectedSchedule(null);
                     navigate('/admin/tenants');
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 font-bold text-white hover:bg-blue-800"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white hover:bg-blue-800"
                 >
                   <ExternalLink className="h-3.5 w-3.5" /> Buka Data Penyewa
                 </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
-      {/* Centered Modal: Pending Booking Quick Preview */}
+      {/* Pending Booking Quick Preview */}
       {selectedPending && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
           onClick={() => setSelectedPending(null)}
         >
           <div
