@@ -19,7 +19,6 @@ export default function CatalogPage({ embedded = false }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [photo, setPhoto] = useState(null);
   const [existingGallery, setExistingGallery] = useState([]);
   const [exteriorFiles, setExteriorFiles] = useState([]);
   const [interiorFiles, setInteriorFiles] = useState([]);
@@ -88,7 +87,6 @@ export default function CatalogPage({ embedded = false }) {
   function openCreate() {
     setEditingId(null);
     setForm(EMPTY_FORM);
-    setPhoto(null);
     setExistingGallery([]);
     setExteriorFiles([]);
     setInteriorFiles([]);
@@ -105,11 +103,49 @@ export default function CatalogPage({ embedded = false }) {
       is_active: Boolean(item.is_active),
       sort_order: String(item.sort_order || 0),
     });
-    setPhoto(null);
-    setExistingGallery(Array.isArray(item.gallery_photos) ? item.gallery_photos : []);
+    const rawGallery = Array.isArray(item.gallery_photos)
+      ? item.gallery_photos
+          .map((g) => {
+            if (typeof g === 'string') return { url: g, label: 'Interior Kabin', category: 'interior' };
+            if (!g?.url) return null;
+            const category =
+              g.category === 'exterior' || g.category === 'interior'
+                ? g.category
+                : /eksterior|exterior/i.test(g.label || '')
+                ? 'exterior'
+                : 'interior';
+            return { url: g.url, label: g.label || (category === 'exterior' ? 'Eksterior Bus' : 'Interior Kabin'), category };
+          })
+          .filter(Boolean)
+      : [];
+    const merged = [...rawGallery];
+    if (item.photo_url && !merged.some((g) => g.url === item.photo_url)) {
+      merged.unshift({ url: item.photo_url, label: 'Eksterior Bus', category: 'exterior' });
+    }
+    setExistingGallery(merged);
     setExteriorFiles([]);
     setInteriorFiles([]);
     setModalOpen(true);
+  }
+
+  function togglePhotoCategory(index) {
+    setExistingGallery((prev) =>
+      prev.map((g, i) => {
+        if (i !== index) return g;
+        const currentCat =
+          g?.category === 'exterior' || g?.category === 'interior'
+            ? g.category
+            : /eksterior|exterior/i.test(g?.label || '')
+            ? 'exterior'
+            : 'interior';
+        const nextCat = currentCat === 'exterior' ? 'interior' : 'exterior';
+        return {
+          ...g,
+          category: nextCat,
+          label: nextCat === 'exterior' ? 'Eksterior Bus' : 'Interior Kabin',
+        };
+      })
+    );
   }
 
   async function handleSubmit(e) {
@@ -124,7 +160,6 @@ export default function CatalogPage({ embedded = false }) {
       fd.append('is_active', form.is_active ? '1' : '0');
       fd.append('sort_order', form.sort_order || '0');
       fd.append('existing_gallery', JSON.stringify(existingGallery));
-      if (photo) fd.append('photo', photo);
       for (const ef of exteriorFiles) {
         fd.append('exterior_files', ef);
       }
@@ -359,29 +394,18 @@ export default function CatalogPage({ embedded = false }) {
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5"
                 />
               </div>
-              <div>
-                <label className="font-semibold text-slate-700">Foto Utama / Cover Kartu (JPG/PNG)</label>
-                <label className="mt-1 flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-2.5 text-slate-800 hover:bg-slate-100">
-                  <Upload className="h-4 w-4 text-slate-500" />
-                  <span className="truncate">
-                    {photo ? photo.name : 'Pilih foto cover utama (opsional — jika kosong pakai foto eksterior pertama)'}
-                  </span>
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,image/jpeg,image/png"
-                    onChange={(e) => setPhoto(e.target.files?.[0] || null)}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
               {/* Multi-photo Exterior Uploader */}
               <div className="rounded-2xl border border-blue-200/80 bg-blue-50/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="font-bold text-blue-900">
-                    Foto Eksterior Bus (Bisa Lebih dari 1 Foto)
-                  </label>
-                  <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                  <div>
+                    <label className="font-bold text-blue-900">
+                      Foto Eksterior Bus (Bisa Lebih dari 1 Foto)
+                    </label>
+                    <p className="text-[10px] text-blue-700/80">
+                      Foto eksterior pertama otomatis dijadikan cover kartu katalog.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">
                     {existingExterior.length + exteriorFiles.length} Foto
                   </span>
                 </div>
@@ -402,14 +426,27 @@ export default function CatalogPage({ embedded = false }) {
                 </label>
                 {(existingExterior.length > 0 || exteriorPreviews.length > 0) && (
                   <div className="flex flex-wrap gap-2">
-                    {existingExterior.map(({ item: g, idx }) => {
+                    {existingExterior.map(({ item: g, idx }, pos) => {
                       const url = typeof g === 'string' ? g : g.url;
                       return (
                         <div
                           key={`ext-old-${url}-${idx}`}
-                          className="relative h-14 w-20 overflow-hidden rounded-lg border border-blue-200 bg-white"
+                          className="relative h-16 w-24 overflow-hidden rounded-lg border border-blue-200 bg-white"
                         >
                           <img src={url} alt="Eksterior" className="h-full w-full object-cover" />
+                          {pos === 0 && (
+                            <span className="absolute top-0.5 left-0.5 rounded bg-blue-700/90 px-1 py-0.5 text-[8px] font-bold text-white">
+                              Cover
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => togglePhotoCategory(idx)}
+                            className="absolute bottom-0.5 left-0.5 rounded bg-slate-900/80 px-1 py-0.5 text-[8px] font-bold text-white hover:bg-sky-600"
+                            title="Pindahkan ke foto Interior"
+                          >
+                            → Int
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -426,7 +463,7 @@ export default function CatalogPage({ embedded = false }) {
                     {exteriorPreviews.map((p, idx) => (
                       <div
                         key={`ext-new-${idx}`}
-                        className="relative h-14 w-20 overflow-hidden rounded-lg border-2 border-blue-500 bg-white"
+                        className="relative h-16 w-24 overflow-hidden rounded-lg border-2 border-blue-500 bg-white"
                       >
                         <img src={p.url} alt={p.file.name} className="h-full w-full object-cover" />
                         <span className="absolute bottom-0 left-0 rounded-tr bg-blue-600 px-1 py-0.5 text-[8px] font-bold text-white">
@@ -451,10 +488,15 @@ export default function CatalogPage({ embedded = false }) {
               {/* Multi-photo Interior Uploader */}
               <div className="rounded-2xl border border-sky-200/80 bg-sky-50/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="font-bold text-sky-900">
-                    Foto Interior & Kabin Bus (Bisa Lebih dari 1 Foto)
-                  </label>
-                  <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">
+                  <div>
+                    <label className="font-bold text-sky-900">
+                      Foto Interior & Kabin Bus (Bisa Lebih dari 1 Foto)
+                    </label>
+                    <p className="text-[10px] text-sky-700/80">
+                      Klik tombol <strong>→ Ekst</strong> pada foto lama jika ingin memindahkannya ke Eksterior.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">
                     {existingInterior.length + interiorFiles.length} Foto
                   </span>
                 </div>
@@ -480,9 +522,17 @@ export default function CatalogPage({ embedded = false }) {
                       return (
                         <div
                           key={`int-old-${url}-${idx}`}
-                          className="relative h-14 w-20 overflow-hidden rounded-lg border border-sky-200 bg-white"
+                          className="relative h-16 w-24 overflow-hidden rounded-lg border border-sky-200 bg-white"
                         >
                           <img src={url} alt="Interior" className="h-full w-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => togglePhotoCategory(idx)}
+                            className="absolute bottom-0.5 left-0.5 rounded bg-slate-900/80 px-1 py-0.5 text-[8px] font-bold text-white hover:bg-blue-600"
+                            title="Pindahkan ke foto Eksterior"
+                          >
+                            → Ekst
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -499,7 +549,7 @@ export default function CatalogPage({ embedded = false }) {
                     {interiorPreviews.map((p, idx) => (
                       <div
                         key={`int-new-${idx}`}
-                        className="relative h-14 w-20 overflow-hidden rounded-lg border-2 border-sky-500 bg-white"
+                        className="relative h-16 w-24 overflow-hidden rounded-lg border-2 border-sky-500 bg-white"
                       >
                         <img src={p.url} alt={p.file.name} className="h-full w-full object-cover" />
                         <span className="absolute bottom-0 left-0 rounded-tr bg-sky-600 px-1 py-0.5 text-[8px] font-bold text-white">

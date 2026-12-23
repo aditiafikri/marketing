@@ -1142,7 +1142,7 @@ export default function LandingPage() {
           onClick={() => setCatalogModal(null)}
         >
           <div
-            className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-3xl border border-slate-200 bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="sticky top-0 z-10 flex items-center justify-between bg-[#0B1120] px-6 py-4 text-white">
@@ -1160,9 +1160,9 @@ export default function LandingPage() {
             </div>
 
             <div className="p-5 sm:p-6">
-              <div className="grid gap-6 lg:grid-cols-[1.35fr_290px] items-start">
+              <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px] items-start">
                 {/* Left: Bus & Interior Photo Gallery + Specs */}
-                <div className="space-y-4">
+                <div className="min-w-0 space-y-4">
                   {/* Main Photo Viewer */}
                   {(() => {
                     const allPhotos = catalogModal.photos || [];
@@ -1204,12 +1204,12 @@ export default function LandingPage() {
                           ))}
                         </div>
 
-                        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 aspect-[16/10]">
+                        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 aspect-[16/10]">
                           {current && (
                             <img
                               src={current.url}
                               alt={`${catalogModal.category.name} - ${current.label}`}
-                              className="h-full w-full object-cover"
+                              className="h-full w-full object-contain"
                             />
                           )}
                           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent px-4 py-3 flex items-center justify-between gap-2">
@@ -1315,7 +1315,7 @@ export default function LandingPage() {
                 </div>
 
                 {/* Right: Catalog Seat Configuration Map */}
-                <div className="h-full">
+                <div className="min-w-0 h-full">
                   <BusSeatMap
                     mode="catalog"
                     unitName={catalogModal.category.name}

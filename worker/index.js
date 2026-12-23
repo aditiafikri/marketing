@@ -1827,16 +1827,25 @@ app.post('/api/catalog', authenticate, requirePermission('catalog'), async (c) =
       }
     }
 
-    if (!photoUrl) {
-      photoUrl = uploadedExterior[0]?.url || '/images/big-bus.jpg';
-    }
+    const dedupeByUrl = (items) => {
+      const seen = new Set();
+      return items.filter((item) => {
+        if (!item?.url || seen.has(item.url)) return false;
+        seen.add(item.url);
+        return true;
+      });
+    };
 
-    const gallery = [
+    const gallery = dedupeByUrl([
       ...parseGallery(body.existing_gallery),
       ...uploadedExterior,
       ...uploadedInterior,
       ...uploadedLegacy,
-    ];
+    ]);
+
+    if (!photoUrl) {
+      photoUrl = gallery.find((g) => g.category === 'exterior')?.url || '/images/big-bus.jpg';
+    }
 
     const res = await db
       .prepare(
@@ -1934,6 +1943,18 @@ app.put('/api/catalog/:id', authenticate, requirePermission('catalog'), async (c
       }
     }
 
+    const seenUrls = new Set();
+    const dedupedNextGallery = nextGallery.filter((item) => {
+      if (!item?.url || seenUrls.has(item.url)) return false;
+      seenUrls.add(item.url);
+      return true;
+    });
+
+    if (!photo || typeof photo === 'string' || photo.size <= 0) {
+      const firstExt = dedupedNextGallery.find((g) => g.category === 'exterior')?.url;
+      if (firstExt) photoUrl = firstExt;
+    }
+
     await db
       .prepare(
         `UPDATE catalog_categories
@@ -1948,7 +1969,7 @@ app.put('/api/catalog/:id', authenticate, requirePermission('catalog'), async (c
         toiletLabel,
         description,
         photoUrl,
-        nextGallery.length ? JSON.stringify(nextGallery) : null,
+        dedupedNextGallery.length ? JSON.stringify(dedupedNextGallery) : null,
         activeFlag,
         sort_order,
         id

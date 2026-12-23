@@ -42,6 +42,17 @@ function normalizeGallery(raw) {
   }
 }
 
+function dedupeByUrl(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    if (!item?.url || seen.has(item.url)) continue;
+    seen.add(item.url);
+    out.push(item);
+  }
+  return out;
+}
+
 router.get('/', authenticate, async (_req, res) => {
   try {
     const [rows] = await pool.query(
@@ -85,16 +96,17 @@ router.post('/', authenticate, requirePermission('catalog'), uploadCatalogFields
       category: 'interior',
     }));
 
-    const photoUrl = mainFile
-      ? `/uploads/catalog/${mainFile.filename}`
-      : mappedExterior[0]?.url || '/images/big-bus.jpg';
-
-    const gallery = [
+    const gallery = dedupeByUrl([
       ...normalizeGallery(existing_gallery),
       ...mappedExterior,
       ...mappedInterior,
       ...mappedLegacy,
-    ];
+    ]);
+
+    const firstExteriorUrl = gallery.find((g) => g.category === 'exterior')?.url;
+    const photoUrl = mainFile
+      ? `/uploads/catalog/${mainFile.filename}`
+      : firstExteriorUrl || '/images/big-bus.jpg';
 
     const [result] = await pool.query(
       `INSERT INTO catalog_categories
@@ -159,16 +171,18 @@ router.put('/:id', authenticate, requirePermission('catalog'), uploadCatalogFiel
       category: 'interior',
     }));
 
-    const photoUrl = mainFile ? `/uploads/catalog/${mainFile.filename}` : existing.photo_url;
     const activeFlag = is_active === undefined ? existing.is_active : (is_active === '0' || is_active === false ? 0 : 1);
-
     const baseGallery = existing_gallery !== undefined ? normalizeGallery(existing_gallery) : normalizeGallery(existing.gallery_photos);
-    const nextGallery = [
+    const nextGallery = dedupeByUrl([
       ...baseGallery,
       ...mappedExterior,
       ...mappedInterior,
       ...mappedLegacy,
-    ];
+    ]);
+    const firstExteriorUrl = nextGallery.find((g) => g.category === 'exterior')?.url;
+    const photoUrl = mainFile
+      ? `/uploads/catalog/${mainFile.filename}`
+      : firstExteriorUrl || existing.photo_url || '/images/big-bus.jpg';
 
     await pool.query(
       `UPDATE catalog_categories

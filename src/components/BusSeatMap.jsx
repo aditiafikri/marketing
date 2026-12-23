@@ -4,7 +4,7 @@ import { Bus, CircleDot } from 'lucide-react';
 const SeatBox = memo(function SeatBox({ number, filled, catalogMode }) {
   return (
     <div
-      className={`flex h-9 w-9 flex-col items-center justify-center rounded-lg border text-[10px] font-bold select-none pointer-events-none ${
+      className={`flex ${catalogMode ? 'h-8 w-8' : 'h-9 w-9'} flex-col items-center justify-center rounded-lg border text-[10px] font-bold select-none pointer-events-none ${
         catalogMode
           ? 'border-blue-300 bg-blue-50/90 text-blue-800'
           : filled
@@ -145,8 +145,8 @@ function BusSeatMap({
       </div>
 
       {/* Static Lightweight Bus Cabin */}
-      <div className="flex-1 overflow-y-auto px-4 pb-4">
-        <div className="mx-auto max-w-[244px] rounded-2xl border border-slate-200 bg-slate-50 p-3">
+      <div className={`flex-1 overflow-y-auto ${isCatalog ? 'px-3 pb-3' : 'px-4 pb-4'}`}>
+        <div className="mx-auto w-full max-w-[244px] rounded-2xl border border-slate-200 bg-slate-50 p-3">
           {/* Front Cabin */}
           <div className="mb-2.5 flex items-center justify-between border-b border-dashed border-slate-200 pb-2">
             <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[9px] font-bold text-slate-500">
