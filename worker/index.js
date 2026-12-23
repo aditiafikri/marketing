@@ -2583,14 +2583,19 @@ app.get('/api/payments', authenticate, requirePermission('payments'), async (c) 
       params.push(paymentStatus);
     }
 
+    await ensureBackupUnitsColumn(db);
     const { results: rows } = await db
       .prepare(
         `SELECT
           b.id, b.booking_number, b.so_number, b.start_date, b.end_date, b.total_days, b.destination,
+          b.backup_units,
           b.total_rental_price, b.total_paid, b.remaining_amount, b.payment_status,
           c.full_name AS customer_name, c.whatsapp_number,
           cc.name AS category_name,
-          fu.unit_code, fu.plate_number,
+          fu.unit_code, fu.unit_name, fu.plate_number,
+          (SELECT GROUP_CONCAT(fu2.unit_name, ', ')
+           FROM fleet_schedules fs2 JOIN fleet_units fu2 ON fu2.id = fs2.fleet_unit_id
+           WHERE fs2.booking_id = b.id AND fs2.status = 'ACTIVE') AS assigned_unit_names,
           COALESCE(ps.harga_sewa_bus, 'INCLUDE') AS harga_sewa_bus,
           COALESCE(ps.uang_panjar_dp, 'INCLUDE') AS uang_panjar_dp,
           COALESCE(ps.uang_tol, 'TIDAK INCLUDE') AS uang_tol,
@@ -2618,7 +2623,18 @@ app.get('/api/payments', authenticate, requirePermission('payments'), async (c) 
       )
       .all();
 
-    return c.json(rows.map((r) => ({ ...r, payments: allPayments.filter((p) => p.booking_id === r.id) })));
+    return c.json(
+      rows.map((r) => {
+        const backupUnits = normalizeBackupUnits(r.backup_units, 48);
+        const backupLabel = backupUnits.map((u) => `${u.unit_name} (Backup)`).join(', ');
+        const combinedName = [r.assigned_unit_names || r.unit_name, backupLabel].filter(Boolean).join(', ');
+        return {
+          ...r,
+          unit_name: combinedName || r.unit_name || '-',
+          payments: allPayments.filter((p) => p.booking_id === r.id),
+        };
+      })
+    );
   } catch (err) {
     console.error('[Payments List Error]', err);
     return c.json({ message: 'Gagal memuat data pembayaran.' }, 500);
@@ -3092,8 +3108,10 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
       params.push(q, q, q);
     }
     if (fleetUnitId && fleetUnitId !== 'ALL') {
-      where.push('b.fleet_unit_id = ?');
-      params.push(Number(fleetUnitId));
+      where.push(
+        "(b.fleet_unit_id = ? OR EXISTS (SELECT 1 FROM fleet_schedules fsf WHERE fsf.booking_id = b.id AND fsf.fleet_unit_id = ? AND fsf.status = 'ACTIVE'))"
+      );
+      params.push(Number(fleetUnitId), Number(fleetUnitId));
     }
     if (categoryId && categoryId !== 'ALL') {
       where.push('b.category_id = ?');
@@ -3130,12 +3148,19 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
 
     const enrichedRows = rows.map((r) => {
       const backupUnits = normalizeBackupUnits(r.backup_units, 48);
-      const backupLabel = backupUnits.map((u) => `${u.unit_name} (Backup)`).join(', ');
-      const combinedName = [r.assigned_unit_names || r.unit_name, backupLabel].filter(Boolean).join(', ');
+      const regularNames = r.assigned_unit_names
+        ? r.assigned_unit_names.split(', ').map((s) => s.trim()).filter(Boolean)
+        : r.unit_name
+        ? [r.unit_name]
+        : [];
+      const backupLabels = backupUnits.map((u) => `${u.unit_name} (Backup)`);
+      const combinedName = [...regularNames, ...backupLabels].join(', ');
       return {
         ...r,
         backup_units: backupUnits,
-        unit_name: combinedName || r.unit_name || '-',
+        regular_unit_names: regularNames,
+        unit_name: combinedName || '-',
+        assigned_unit_count: regularNames.length + backupUnits.length,
         unit_code: r.unit_code || (backupUnits.length ? `${backupUnits[0].unit_name} (Backup)` : null),
       };
     });
@@ -3155,11 +3180,12 @@ app.get('/api/reports', authenticate, requirePermission('reports'), async (c) =>
       totalPaid += Number(r.total_paid || 0);
       totalRemaining += Number(r.remaining_amount || 0);
 
-      if (r.unit_code && r.plate_number) {
-        const key = `${r.unit_code} (${r.plate_number})`;
-        unitUsage[key] = (unitUsage[key] || 0) + Number(r.total_days || 0);
-      } else if (r.unit_code) {
-        unitUsage[r.unit_code] = (unitUsage[r.unit_code] || 0) + Number(r.total_days || 0);
+      if (r.regular_unit_names?.length) {
+        for (const name of r.regular_unit_names) {
+          unitUsage[name] = (unitUsage[name] || 0) + Number(r.total_days || 0);
+        }
+      } else if (r.unit_name && r.unit_name !== '-') {
+        unitUsage[r.unit_name] = (unitUsage[r.unit_name] || 0) + Number(r.total_days || 0);
       }
       if (r.category_name) {
         categoryUsage[r.category_name] = (categoryUsage[r.category_name] || 0) + 1;

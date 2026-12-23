@@ -219,7 +219,7 @@ export default function PaymentsPage() {
                       <div className="text-[11px] text-slate-500">{r.destination} ({r.total_days} hari)</div>
                     </td>
                     <td className="px-3.5 py-3 whitespace-nowrap">
-                      <div className="font-bold">{r.unit_code || '-'}</div>
+                      <div className="font-bold">{r.unit_name || r.unit_code || '-'}</div>
                       <div className="text-[10px] text-slate-500">{r.category_name}</div>
                     </td>
                     <td className="px-3.5 py-3 whitespace-nowrap">

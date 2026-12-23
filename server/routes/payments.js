@@ -34,10 +34,14 @@ router.get('/', authenticate, requirePermission('payments'), async (req, res) =>
     const [rows] = await pool.query(
       `SELECT
         b.id, b.booking_number, b.so_number, b.start_date, b.end_date, b.total_days, b.destination,
+        b.backup_units,
         b.total_rental_price, b.total_paid, b.remaining_amount, b.payment_status,
         c.full_name AS customer_name, c.whatsapp_number,
         cc.name AS category_name,
-        fu.unit_code, fu.plate_number,
+        fu.unit_code, fu.unit_name, fu.plate_number,
+        (SELECT GROUP_CONCAT(fu2.unit_name ORDER BY fu2.unit_name SEPARATOR ', ')
+         FROM fleet_schedules fs2 JOIN fleet_units fu2 ON fu2.id = fs2.fleet_unit_id
+         WHERE fs2.booking_id = b.id AND fs2.status = 'ACTIVE') AS assigned_unit_names,
         COALESCE(ps.harga_sewa_bus, 'INCLUDE') AS harga_sewa_bus,
         COALESCE(ps.uang_panjar_dp, 'INCLUDE') AS uang_panjar_dp,
         COALESCE(ps.uang_tol, 'TIDAK INCLUDE') AS uang_tol,
@@ -62,10 +66,24 @@ router.get('/', authenticate, requirePermission('payments'), async (req, res) =>
        ORDER BY p.payment_date DESC, p.created_at DESC`
     );
 
-    const grouped = rows.map((r) => ({
-      ...r,
-      payments: allPayments.filter((p) => p.booking_id === r.id),
-    }));
+    const grouped = rows.map((r) => {
+      let backupUnits = [];
+      if (r.backup_units) {
+        try {
+          const parsed = typeof r.backup_units === 'string' ? JSON.parse(r.backup_units) : r.backup_units;
+          if (Array.isArray(parsed)) backupUnits = parsed.filter((u) => u?.unit_name);
+        } catch {
+          backupUnits = [];
+        }
+      }
+      const backupLabel = backupUnits.map((u) => `${u.unit_name} (Backup)`).join(', ');
+      const combinedName = [r.assigned_unit_names || r.unit_name, backupLabel].filter(Boolean).join(', ');
+      return {
+        ...r,
+        unit_name: combinedName || r.unit_name || '-',
+        payments: allPayments.filter((p) => p.booking_id === r.id),
+      };
+    });
 
     res.json(grouped);
   } catch (err) {

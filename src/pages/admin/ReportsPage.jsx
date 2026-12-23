@@ -68,7 +68,7 @@ export default function ReportsPage() {
       'Nama Penyewa': r.customer_name,
       'Nomor HP': r.whatsapp_number,
       'Kategori Bus': r.category_name,
-      'Unit Armada': r.unit_code ? `${r.unit_code} (${r.plate_number})` : '-',
+      'Unit Armada': r.unit_name || '-',
       'Tujuan Perjalanan': r.destination,
       'Total Hari Operasional': r.total_days,
       'Total Biaya Sewa': r.total_rental_price,
@@ -111,7 +111,7 @@ export default function ReportsPage() {
         r.customer_name,
         r.whatsapp_number,
         r.category_name,
-        r.unit_code || '-',
+        r.unit_name || '-',
         r.destination,
         `${r.total_days} Hari`,
         formatRupiah(r.total_rental_price),
@@ -303,7 +303,7 @@ export default function ReportsPage() {
           >
             <option value="ALL">Semua Unit Armada</option>
             {units.map((u) => (
-              <option key={u.id} value={u.id}>{u.unit_code} ({u.plate_number})</option>
+              <option key={u.id} value={u.id}>{u.unit_name} ({u.plate_number})</option>
             ))}
           </select>
           <select
@@ -392,9 +392,15 @@ export default function ReportsPage() {
                     <td className="px-3.5 py-3 font-semibold whitespace-nowrap">{r.customer_name}</td>
                     <td className="px-3.5 py-3 whitespace-nowrap">{r.whatsapp_number}</td>
                     <td className="px-3.5 py-3 whitespace-nowrap">{r.category_name}</td>
-                    <td className="px-3.5 py-3 whitespace-nowrap">
-                      <strong>{r.unit_code || '-'}</strong>
-                      {r.plate_number && <span className="ml-1 text-[10px] text-slate-500">({r.plate_number})</span>}
+                    <td className="px-3.5 py-3">
+                      <div className="font-bold text-slate-900">
+                        {r.unit_name || '-'}
+                        {Number(r.assigned_unit_count || 0) > 1 && (
+                          <span className="no-print ml-1.5 rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                            {r.assigned_unit_count} Bus
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3.5 py-3">{r.destination}</td>
                     <td className="px-3.5 py-3 text-center font-extrabold text-blue-600 whitespace-nowrap">
@@ -573,7 +579,7 @@ export default function ReportsPage() {
                             <td className="px-2.5 py-2 font-semibold">{r.customer_name}</td>
                             <td className="px-2.5 py-2">{r.whatsapp_number}</td>
                             <td className="px-2.5 py-2">{r.category_name}</td>
-                            <td className="px-2.5 py-2">{r.unit_code || '-'}</td>
+                            <td className="px-2.5 py-2">{r.unit_name || '-'}</td>
                             <td className="px-2.5 py-2">{r.destination}</td>
                             <td className="px-2.5 py-2 text-center font-bold text-blue-700">{r.total_days} Hari</td>
                             <td className="px-2.5 py-2 text-right tabular-nums">{formatRupiah(r.total_rental_price)}</td>
