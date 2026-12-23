@@ -11,8 +11,8 @@ run_worker_first = ["/api/*", "/uploads/*"]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "po-tam-marketing-db"
-database_id = "GANTI_DENGAN_DATABASE_ID_DARI_CLOUDFLARE_D1"
+database_name = "po-tam-marketing"
+database_id = "05d667c2-4541-4dbc-b204-da287ab5a3b9"
 
 [vars]
 JWT_SECRET = "po_tam_cloudflare_jwt_secret_2026_tunas_antarnusa_muda"
