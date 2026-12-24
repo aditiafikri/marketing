@@ -38,7 +38,7 @@ export default function TamLogo({ light = false, compact = false, title = null, 
                   light ? 'text-white' : 'text-slate-900'
                 }`}
               >
-                PO <span className={light ? 'text-sky-400' : 'text-blue-700'}>TAM</span>
+                TAM <span className={light ? 'text-sky-400' : 'text-blue-700'}>PARIWISATA</span>
               </div>
               <div
                 className={`text-[10px] font-semibold uppercase tracking-[0.14em] whitespace-nowrap ${
